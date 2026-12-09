@@ -185,6 +185,13 @@ class LatencyBench extends ApplicationTest {
     }
 
     @Test
+    void pushingWithLayerCollisionOn() {
+        arm();
+        heavy();
+        pushAgainstABox("push-collision-heavy");
+    }
+
+    @Test
     void theListAndTheCarriedCard() {
         arm();
         small();
@@ -247,6 +254,46 @@ class LatencyBench extends ApplicationTest {
         park();
         run.write(name, "drag a box " + DRAG_STEPS + " steps; each step is collision, stacking "
                 + "and a redraw");
+    }
+
+    /**
+     * Push a box into its neighbor with Layer Collision on, then pull it back, three times. Every
+     * step of a push works out where the box stops, which the plain drag above never does: with
+     * Layer Collision off a drag never stops against anything. The pushed box is 61 cm square,
+     * 192.126 px, so the edge it stops at falls between two pixels, the case the stopping
+     * position has to be rounded for.
+     */
+    private void pushAgainstABox(String name) {
+        Item pushed = app.state().items.get(0);
+        interact(() -> {
+            app.state().layerCollision = true;
+            pushed.w_in = Units.cmDimensionInputToInches(61);
+            pushed.l_in = Units.cmDimensionInputToInches(61);
+            // The next box along, moved to 40 px east of it and shifted half a box north, so
+            // the push meets it on the first step and keeps pressing for the rest.
+            Item neighbor = app.state().items.get(1);
+            neighbor.x_px = pushed.x_px + Units.inchesToPx(pushed.w_in) + 40;
+            neighbor.y_px = pushed.y_px - 96;
+            app.canvas().rebuildItems();
+        });
+        WaitForAsyncUtils.waitForFxEvents();
+        settle(600);
+        run.begin();
+        for (int rep = 0; rep < 3; rep++) {
+            run.nextRep(rep);
+            moveTo(centerOf(pushed));
+            press(MouseButton.PRIMARY);
+            double step = rep % 2 == 0 ? 9 : -9;
+            for (int i = 0; i < DRAG_STEPS; i++) {
+                moveBy(step, 0);
+            }
+            release(MouseButton.PRIMARY);
+            WaitForAsyncUtils.waitForFxEvents();
+            settle(160);
+        }
+        park();
+        run.write(name, "push a box into its neighbor with Layer Collision on, " + DRAG_STEPS
+                + " steps; each step works out where the push stops");
     }
 
     /** Drag bare floor, which slides the whole room under the window. */

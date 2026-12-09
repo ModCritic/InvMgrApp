@@ -304,6 +304,23 @@ public final class AndroidBridge {
     }
 
     /**
+     * Tells the keyboard that a finger has moved the caret or the selection, so a word it was
+     * still composing is over. Called by {@link TouchTextEditing} at the end of every finger
+     * gesture in a text box. Does nothing off the phone.
+     *
+     * <p>A predictive keyboard keeps the word being typed as its own until a space or Enter, and
+     * edits it by sending a replacement for the whole word. The app's boxes are drawn by JavaFX,
+     * so the keyboard cannot see them and never learns that the caret moved; a replacement sent
+     * after a tap elsewhere would be applied at the new caret, rubbing out letters there. The
+     * phone side ({@code InvMgrActivity.caretMovedByTouch}) ends the word in the keyboard.
+     */
+    public static void caretMovedByTouch() {
+        if (isAvailable()) {
+            nativeCaretMovedByTouch();
+        }
+    }
+
+    /**
      * The mark on a node whose number boxes the Next key stays among. A dialog puts it on its
      * overlay; see {@link #keepsNextInside}.
      */
@@ -351,8 +368,8 @@ public final class AndroidBridge {
     //
     // JavaFX's FileChooser throws UnsupportedOperationException on a phone, so Save, Load and
     // the item list's Export were all dead. Android's own picker needs no permissions, which
-    // is the reason to use it rather than writing somewhere fixed: this app asks for nothing
-    // today and that is worth keeping.
+    // is the reason to use it rather than writing somewhere fixed: the only permission this app
+    // asks for is the microphone, for Voice Command, and storage is worth not adding to it.
 
     /** Nothing has been asked for. */
     public static final int FILE_IDLE = 0;
@@ -487,7 +504,8 @@ public final class AndroidBridge {
      * Opens a web address in the phone's browser (About's Source code link).
      *
      * <p>The Activity hands it to Android as an ACTION_VIEW intent and that is all: the browser
-     * makes the connection, and this app still asks for no permission and opens none of its own.
+     * makes the connection, and this app needs no network permission and opens no connection of
+     * its own.
      * If no browser can take it, the Activity logs that and nothing else happens; see its
      * {@code openLink}.
      */
@@ -529,6 +547,94 @@ public final class AndroidBridge {
         return isAvailable() ? nativeTakeFileError() : null;
     }
 
+    // ---------------------------------------------------------------- Voice Command
+    //
+    // Voice Command fills Add Item from a spoken sentence. The Android side owns the microphone
+    // and runs the speech recognizer as it records; this side starts and stops it and asks for
+    // the words heard so far, once a frame, the way it asks for the file picker's answer.
+
+    /** The microphone has not been asked for, or the permission was taken back. */
+    public static final int MIC_UNKNOWN = 0;
+    /** The microphone may be used. */
+    public static final int MIC_GRANTED = 1;
+    /** The user said no. After two refusals Android stops asking and answers no by itself. */
+    public static final int MIC_DENIED = 2;
+    /** Android's own permission dialog is on screen. */
+    public static final int MIC_ASKING = 3;
+
+    /** Not listening. */
+    public static final int SPEECH_IDLE = 0;
+    /** Listening; {@link #heardText()} has the words so far. */
+    public static final int SPEECH_LISTENING = 1;
+    /** The sentence ended and {@link #heardText()} has its final words. */
+    public static final int SPEECH_DONE = 2;
+    /** The microphone is not allowed. */
+    public static final int SPEECH_NO_PERMISSION = 3;
+    /** This phone has no recognizer or model, or this is not a phone. */
+    public static final int SPEECH_UNAVAILABLE = 4;
+    /** The microphone would not record. */
+    public static final int SPEECH_FAILED = 5;
+
+    /** Where asking for the microphone has got to: one of the {@code MIC_} constants. */
+    public static int microphoneState() {
+        return isAvailable() ? nativeMicrophoneState() : MIC_UNKNOWN;
+    }
+
+    /**
+     * Whether the speech recognizer can run on this phone: its library opens. Asked before the
+     * microphone, when Voice Command is switched on. The first call takes a moment while Android
+     * loads the library. False off the phone.
+     */
+    public static boolean recognizerLoads() {
+        return isAvailable() && nativeRecognizerLoads() == 1;
+    }
+
+    /** Shows Android's own "allow InvMgr to record audio?" dialog, unless already allowed. */
+    public static void requestMicrophone() {
+        if (isAvailable()) {
+            nativeRequestMicrophone();
+        }
+    }
+
+    /** Starts listening for a sentence; watch {@link #listeningState()}. */
+    public static void startListening() {
+        if (isAvailable()) {
+            nativeStartListening();
+        }
+    }
+
+    /** Ends the sentence; its final words follow with {@link #SPEECH_DONE}. */
+    public static void stopListening() {
+        if (isAvailable()) {
+            nativeStopListening();
+        }
+    }
+
+    /** Where listening has got to: one of the {@code SPEECH_} constants. */
+    public static int listeningState() {
+        return isAvailable() ? nativeListeningState() : SPEECH_UNAVAILABLE;
+    }
+
+    /**
+     * How long the speaker has been quiet, in milliseconds, or -1 while someone is speaking or
+     * before anyone has. As fresh as the recognizer's last reading, which can lag about a second.
+     */
+    public static int millisSinceVoice() {
+        return isAvailable() ? nativeMillisSinceVoice() : -1;
+    }
+
+    /** How loud the microphone has been lately, and when. No readings off the phone. */
+    public static MicrophoneLevels audioLevels() {
+        long asked = System.nanoTime();
+        return MicrophoneLevels.fromBridge(isAvailable() ? nativeAudioLevels() : null, asked);
+    }
+
+    /** The words heard so far, or the final ones once listening is done; never null. */
+    public static String heardText() {
+        String text = isAvailable() ? nativeHeardText() : null;
+        return text == null ? "" : text;
+    }
+
     /** The raw five numbers, or null when there is nothing to ask or nothing to tell. */
     private static int[] read() {
         if (!isAvailable()) {
@@ -559,7 +665,27 @@ public final class AndroidBridge {
 
     private static native void nativeShowKeyboard();
 
+    private static native void nativeCaretMovedByTouch();
+
     private static native String nativeTakeFileText();
 
     private static native String nativeTakeFileError();
+
+    private static native int nativeMicrophoneState();
+
+    private static native int nativeRecognizerLoads();
+
+    private static native void nativeRequestMicrophone();
+
+    private static native void nativeStartListening();
+
+    private static native void nativeStopListening();
+
+    private static native int nativeListeningState();
+
+    private static native String nativeHeardText();
+
+    private static native int nativeMillisSinceVoice();
+
+    private static native int[] nativeAudioLevels();
 }

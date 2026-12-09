@@ -229,6 +229,86 @@ class WalkGestureTest {
         assertEquals(10, cam.x, TOLERANCE);
     }
 
+    // ------------------------------------------------------------------ inverted
+
+    // The numbers are written out, as in oneFingerLooks, rather than computed from the
+    // constants: an inversion that also changed a sensitivity must not pass.
+
+    @Test
+    @DisplayName("on its own the recognizer steers the original's way; the app's setting inverts it")
+    void notInvertedUntilTold() {
+        WalkGesture gesture = new WalkGesture();
+        assertFalse(gesture.isInverted());
+        gesture.setInverted(true);
+        assertTrue(gesture.isInverted());
+    }
+
+    @Test
+    @DisplayName("inverted, one finger dragged right turns the camera left, and dragged down looks up")
+    void invertedLookPullsTheRoom() {
+        WalkGesture gesture = new WalkGesture();
+        gesture.setInverted(true);
+        CameraPose cam = middle();
+
+        gesture.began(at(100, 200), 0);
+        gesture.moved(at(150, 200), cam, room());
+        assertEquals(-0.3, cam.yaw, TOLERANCE, "50 px right at 0.006 rad/px turns 0.3 rad west");
+        assertEquals(0, cam.pitch, TOLERANCE);
+
+        gesture.moved(at(150, 260), cam, room());
+        assertEquals(0.36, cam.pitch, TOLERANCE, "60 px down looks up by 0.36 rad");
+        assertEquals(-0.3, cam.yaw, TOLERANCE, "and a vertical drag does not turn");
+    }
+
+    @Test
+    @DisplayName("inverted, two fingers slid right move the camera west, and slid up lower it")
+    void invertedSlidePullsTheRoom() {
+        WalkGesture gesture = new WalkGesture();
+        gesture.setInverted(true);
+        CameraPose cam = middle();
+
+        gesture.began(at(100, 300, 200, 300), 0);
+        gesture.moved(at(140, 300, 240, 300), cam, room());     // 40 px right
+        assertEquals(8.8, cam.x, TOLERANCE, "40 px right at 0.03 ft/px is 1.2 ft west of 10");
+        assertEquals(15, cam.z, TOLERANCE);
+        assertEquals(CameraPose.EYE_HEIGHT_FT, cam.y, TOLERANCE);
+
+        gesture.moved(at(140, 250, 240, 250), cam, room());     // then 50 px up
+        assertEquals(CameraPose.EYE_HEIGHT_FT - 1.5, cam.y, TOLERANCE,
+                "50 px up the screen lowers the camera 1.5 ft");
+        assertEquals(8.8, cam.x, TOLERANCE, "and a vertical slide does not move it sideways");
+        assertEquals(0, cam.yaw, TOLERANCE, "sliding never turns");
+    }
+
+    @Test
+    @DisplayName("inverted, a spread still moves you forward: the pinch is never inverted")
+    void thePinchIsNotInverted() {
+        WalkGesture gesture = new WalkGesture();
+        gesture.setInverted(true);
+        CameraPose cam = middle();
+
+        gesture.began(at(150, 300, 250, 300), 0);
+        gesture.moved(at(100, 300, 300, 300), cam, room());     // 100 px further apart
+
+        assertEquals(WalkGesture.Job.PINCH, gesture.job());
+        assertEquals(13.5, cam.z, TOLERANCE, "1.5 ft north, exactly as when not inverted");
+        assertEquals(10, cam.x, TOLERANCE);
+    }
+
+    @Test
+    @DisplayName("switched over in the middle of a look, nothing already done is undone")
+    void switchingMidGestureDoesNotJump() {
+        WalkGesture gesture = new WalkGesture();
+        CameraPose cam = middle();
+
+        gesture.began(at(100, 200), 0);
+        gesture.moved(at(150, 200), cam, room());               // +0.3
+        gesture.setInverted(true);
+        assertEquals(0.3, cam.yaw, TOLERANCE, "setting it moves nothing by itself");
+        gesture.moved(at(160, 200), cam, room());               // 10 px more, now inverted
+        assertEquals(0.24, cam.yaw, TOLERANCE, "only the next 10 px go the other way");
+    }
+
     // ------------------------------------------------------------------------- the pinch
 
     @Test

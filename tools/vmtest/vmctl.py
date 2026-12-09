@@ -24,6 +24,8 @@ import sys
 import tempfile
 import time
 
+import vmdaemon
+
 VM = os.environ.get("VM", "tiny10")
 URI = "qemu:///session"
 WORK = os.path.join(tempfile.gettempdir(), f"vmctl-{VM}")
@@ -45,6 +47,7 @@ PLAIN = {
 
 
 def virsh(*args, capture=True):
+    vmdaemon.ensure()
     result = subprocess.run(["virsh", "-c", URI, *args], capture_output=capture, text=True)
     if result.returncode != 0:
         sys.exit(f"virsh {' '.join(args)} failed: {result.stderr.strip()}")

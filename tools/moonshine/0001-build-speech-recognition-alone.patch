@@ -1,0 +1,207 @@
+From 61a619346394d2ceb4fbcfb11755dff0d8c0830e Mon Sep 17 00:00:00 2001
+From: Asteroid <26846254+ModCritic@users.noreply.github.com>
+Date: Fri, 6 Nov 2026 22:18:38 -0600
+Subject: [PATCH] Build speech recognition alone, without TTS, diarization or
+ embeddings
+
+A new CMake option, MOONSHINE_ASR_ONLY, builds a libmoonshine that does
+speech recognition and nothing else. Pass it together with
+-DMOONSHINE_TTS_BUILD_ONNX=OFF. The library then leaves out:
+
+- text to speech, with the runtimes for its voices, the ZipVoice
+  reference recordings compiled into it, and grapheme-to-phoneme
+  conversion;
+- speaker diarization, with the code it vendors (cpp-annote, Eigen,
+  kaldi-native-fbank and kissfft);
+- text embeddings and voice-clone clips.
+
+Three changes:
+
+- CMakeLists.txt: the option, which takes those sources out of the
+  library, defines MOONSHINE_ASR_ONLY for it, and adds
+  speaker-diarizer-asr-only.cpp in place of speaker-diarizer.cpp.
+- moonshine-c-api.cpp: everything after the transcription calls
+  (embeddings, text to speech, the model catalog and
+  grapheme-to-phoneme conversion) is inside #ifndef MOONSHINE_ASR_ONLY,
+  as are the headers only that code uses. The header still declares
+  those functions; such a library does not define them.
+- speaker-diarizer-asr-only.cpp: a SpeakerDiarizer whose constructor
+  throws, saying diarization is not built in. The transcriber creates
+  one only when the identify_speakers option is on, so that option
+  fails with that message and transcription without it is unchanged.
+
+Without the option the build is exactly as before.
+
+Made against Moonshine v0.1.6 (commit d8d8fa29) for InvMgr:
+https://github.com/ModCritic/InvMgrApp
+---
+ core/CMakeLists.txt                | 23 +++++++++++++-
+ core/moonshine-c-api.cpp           | 22 +++++++++----
+ core/speaker-diarizer-asr-only.cpp | 51 ++++++++++++++++++++++++++++++
+ 3 files changed, 89 insertions(+), 7 deletions(-)
+ create mode 100644 core/speaker-diarizer-asr-only.cpp
+
+diff --git a/core/CMakeLists.txt b/core/CMakeLists.txt
+index f0e2042..9799a00 100644
+--- a/core/CMakeLists.txt
++++ b/core/CMakeLists.txt
+@@ -56,6 +56,12 @@ endif()
+ # release builds, so production binaries, their performance, and the set of
+ # runtime dependencies shipped to library users are all unaffected.
+ # See core/STYLE_GUIDE.md and scripts/reliability.sh.
++# Builds speech recognition alone: no text to speech, speaker diarization or
++# text embeddings, and none of the code or data those parts carry. Pair it with
++# -DMOONSHINE_TTS_BUILD_ONNX=OFF so the text-to-speech runtime is not linked.
++option(MOONSHINE_ASR_ONLY
++    "Build only speech recognition (no TTS, diarization or embeddings)" OFF)
++
+ option(MOONSHINE_RELIABILITY
+     "Build with sanitizers and fuzzing support (Linux/Clang only)" OFF)
+ # Which sanitizer(s) to build with. "address,undefined" (default) is the ASan +
+@@ -208,7 +214,18 @@ else()
+         COMPILE_DEFINITIONS "EIGEN_MPL2_ONLY=1"
+     )
+ endif()
+-list(APPEND MOONSHINE_SRC_FILES ${CPP_ANNOTE_SRC_FILES})
++if (MOONSHINE_ASR_ONLY)
++    list(REMOVE_ITEM MOONSHINE_SRC_FILES
++        gemma-embedding-model.cpp
++        text-embedder.cpp
++        speaker-diarizer.cpp
++        clone-clip.cpp
++        cosine-distance.cpp
++    )
++    list(APPEND MOONSHINE_SRC_FILES speaker-diarizer-asr-only.cpp)
++else()
++    list(APPEND MOONSHINE_SRC_FILES ${CPP_ANNOTE_SRC_FILES})
++endif()
+ 
+ # speaker-diarizer.cpp is first-party and must keep the project's warning
+ # settings, but it includes the vendored Eigen headers. On ARM/NEON, GCC's
+@@ -253,6 +270,10 @@ set_target_properties(moonshine PROPERTIES
+     CXX_EXTENSIONS NO
+ )
+ 
++if (MOONSHINE_ASR_ONLY)
++    target_compile_definitions(moonshine PRIVATE MOONSHINE_ASR_ONLY=1)
++endif()
++
+ # On macOS (non-framework builds), set rpath to @loader_path so the library looks for dependencies
+ # (like libonnxruntime) in the same directory as libmoonshine.dylib
+ # Note: Static frameworks don't need rpath since they're linked statically
+diff --git a/core/moonshine-c-api.cpp b/core/moonshine-c-api.cpp
+index 5b177f2..cfb7521 100644
+--- a/core/moonshine-c-api.cpp
++++ b/core/moonshine-c-api.cpp
+@@ -53,22 +53,24 @@ SOFTWARE.
+ #include <vector>
+ 
+ #include "bin-tokenizer.h"
+-#include "clone-clip.h"
+ #include "debug-utils.h"
+-#include "moonshine-asset-catalog.h"
+-#include "moonshine-g2p.h"
+ #include "moonshine-model-catalog.h"
+ #include "moonshine-model-file-metadata.h"
+ #include "moonshine-model.h"
+ #include "moonshine-ort-allocator.h"
+ #include "moonshine-tensor-view.h"
+-#include "moonshine-tts.h"
+ #include "ort-utils.h"
+ #include "resampler.h"
+ #include "speech-clip.h"
+ #include "string-utils.h"
+-#include "text-embedder.h"
+ #include "transcriber.h"
++#ifndef MOONSHINE_ASR_ONLY
++#include "clone-clip.h"
++#include "moonshine-asset-catalog.h"
++#include "moonshine-g2p.h"
++#include "moonshine-tts.h"
++#include "text-embedder.h"
++#endif
+ 
+ namespace {
+ 
+@@ -650,6 +652,12 @@ int32_t moonshine_transcribe_stream(int32_t transcriber_handle,
+   return MOONSHINE_ERROR_NONE;
+ }
+ 
++// A MOONSHINE_ASR_ONLY build stops here: everything below is embeddings, text
++// to speech, the model catalog and grapheme-to-phoneme conversion, none of
++// which it compiles. Their declarations stay in the header and have no
++// definitions in such a library.
++#ifndef MOONSHINE_ASR_ONLY
++
+ /* ------------------------------ EMBEDDING MODEL --------------------------- */
+ 
+ namespace {
+@@ -2962,4 +2970,6 @@ int32_t moonshine_text_to_phonemes(int32_t grapheme_to_phonemizer_handle,
+     return MOONSHINE_ERROR_UNKNOWN;
+   }
+   return MOONSHINE_ERROR_NONE;
+-}
+\ No newline at end of file
++}
++
++#endif  // MOONSHINE_ASR_ONLY
+diff --git a/core/speaker-diarizer-asr-only.cpp b/core/speaker-diarizer-asr-only.cpp
+new file mode 100644
+index 0000000..561bd86
+--- /dev/null
++++ b/core/speaker-diarizer-asr-only.cpp
+@@ -0,0 +1,51 @@
++// Stands in for speaker-diarizer.cpp when the library is built with
++// MOONSHINE_ASR_ONLY, which leaves out speaker diarization along with the code
++// it vendors (cpp-annote, Eigen, kaldi-native-fbank and kissfft). The
++// transcriber creates a SpeakerDiarizer only when its identify_speakers option
++// is on, so turning that option on fails with this error, and transcription
++// without it works exactly as before.
++#include "speaker-diarizer.h"
++
++#include <stdexcept>
++
++namespace {
++
++[[noreturn]] void diarization_not_built() {
++  throw std::runtime_error(
++      "Speaker diarization is not part of this library: it was built with "
++      "MOONSHINE_ASR_ONLY, so the identify_speakers option is unavailable");
++}
++
++}  // namespace
++
++struct SpeakerDiarizer::Impl {};
++
++SpeakerDiarizer::SpeakerDiarizer(const SpeakerDiarizerOptions &) {
++  diarization_not_built();
++}
++
++SpeakerDiarizer::~SpeakerDiarizer() = default;
++
++int32_t SpeakerDiarizer::create_stream() { diarization_not_built(); }
++
++void SpeakerDiarizer::free_stream(int32_t) { diarization_not_built(); }
++
++void SpeakerDiarizer::start_stream(int32_t) { diarization_not_built(); }
++
++void SpeakerDiarizer::add_audio_to_stream(int32_t, const float *, uint64_t,
++                                          int32_t) {
++  diarization_not_built();
++}
++
++std::vector<SpeakerTurn> SpeakerDiarizer::get_turns(int32_t) {
++  diarization_not_built();
++}
++
++std::vector<SpeakerTurn> SpeakerDiarizer::finish_stream(int32_t) {
++  diarization_not_built();
++}
++
++std::vector<SpeakerTurn> SpeakerDiarizer::diarize(const float *, uint64_t,
++                                                  int32_t) {
++  diarization_not_built();
++}
+-- 
+2.56.0
+

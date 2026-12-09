@@ -59,19 +59,30 @@ inputs = [
 ]
 # Our compiled classes hold copies of the runtime's legal files for the Licenses page, so the
 # runtime's own copies in a Linux download would otherwise match here too.
-not_files = ["*lib/runtime/*", "*InvMgr/runtime/*"]
+not_files = ["*lib/runtime/*", "*InvMgr/runtime/*",
+             # Voice Command's desktop speech libraries and model pass through our compiled classes
+             # on their way into the jar; they are not ours, and voice.py and their own origins
+             # below prove them.
+             "*com/modcritic/invmgr/voice/*-x64/*.so*", "*com/modcritic/invmgr/voice/*-x64/*.dll",
+             "*com/modcritic/invmgr/voice/model/*"]
 # The Android app's own C, compiled by the build from native/*.c, and its Java, which
 # native-image compiles from the build's classes folder.
-native_inputs = ["{build}/gluonfx/aarch64-android/gvm/InvMgr/invmgr_*.o"]
+native_inputs = ["{build}/gluonfx/aarch64-android/gvm/InvMgr/invmgr_*.o",
+                 # The desktop speech bridge, compiled by Zig from desktop-native/invmgr_voice.c and
+                 # native/invmgr_moonshine.c (link records in src/desktop/voice-links).
+                 "{zig-cache}/invmgr_voice.o", "{zig-cache}/invmgr_voice.obj",
+                 "{zig-cache}/invmgr_moonshine.o", "{zig-cache}/invmgr_moonshine.obj"]
 image_classpath = ["{build}/classes"]
 linked_libraries = ["libsubstrate.so"]
 # The published repository. The golden harness in tools/golden holds code taken from the HTML
 # version of InvMgr, which is our own work too.
 repo_paths = [
   "src/main/java/**", "src/test/**", "src/android/java/**", "src/android/AndroidManifest.xml",
+  # The Google Play build's one extra file, the line that adds Google's age signal library.
+  "src/play/**",
   "src/main/resources/com/modcritic/invmgr/app.properties", "src/main/resources/com/modcritic/invmgr/ui/canvas.css",
   "src/main/resources/com/modcritic/invmgr/ui/licenses/*.txt",
-  "native/**", "tools/**", "site/**", "assets/icons/btn-*.svg",
+  "native/**", "desktop-native/**", "tools/**", "site/**", "assets/icons/btn-*.svg",
   "pom.xml", "README.md", "LICENSE", "NOTICE.md", ".gitignore",
 ]
 # License and copyright lines that belong in files we claim as our own, each with its reason.
@@ -175,6 +186,45 @@ repo_paths = ["tools/substrate/**"]
   kind = "license-text"
   why = "GPL-3.0 section 4 and 5: convey the modified source with the license text and a notice of the changes"
   met_by = ["repo:tools/substrate/COPYING~GNU GENERAL PUBLIC LICENSE", "repo:tools/substrate/README.md~GNU General Public License, version 3"]
+
+[[origin]]
+id = "moonshine-patch"
+name = "tools/moonshine/: a patch to Moonshine, with its license"
+license = "MIT"
+evidence = ["repo:tools/moonshine/LICENSE, Moonshine's LICENSE file from v0.1.6 (commit d8d8fa29) unchanged; SECTION 1 is the MIT License, which covers the code the patch changes", "repo:tools/moonshine/README.md"]
+targets = ["repo"]
+inside = "invmgr"
+repo_paths = ["tools/moonshine/**"]
+
+  [[origin.obligation]]
+  kind = "license-text"
+  why = "MIT: the copyright notice and this permission notice go with all copies or substantial portions; the patch carries lines of Moonshine's code"
+  met_by = ["repo:tools/moonshine/LICENSE~MIT License", "repo:tools/moonshine/README.md~This folder is MIT, not 0BSD"]
+
+[[origin]]
+id = "onnxruntime-patch"
+name = "tools/onnxruntime/: a patch to ONNX Runtime, with its licenses"
+license = "MIT AND Apache-2.0"
+evidence = ["repo:tools/onnxruntime/LICENSE, ONNX Runtime's LICENSE at v1.23.2 (commit a83fc4d) unchanged: MIT, Copyright (c) Microsoft Corporation",
+            "the patch changes four files that open with TensorFlow's Apache-2.0 header (status.h, windows/env.cc, env.h, env_time.cc, lines 1-3; both license readers, 2026-11-12) and 25 under ONNX Runtime's MIT"]
+targets = ["repo"]
+inside = "invmgr"
+repo_paths = ["tools/onnxruntime/**"]
+
+  [[origin.obligation]]
+  kind = "license-text"
+  why = "MIT: the copyright notice and this permission notice go with all copies or substantial portions; the patch carries lines of ONNX Runtime's code"
+  met_by = ["repo:tools/onnxruntime/LICENSE~MIT License", "repo:tools/onnxruntime/README.md~This folder is MIT and Apache-2.0, not 0BSD"]
+
+  [[origin.obligation]]
+  kind = "license-text"
+  why = "Apache-2.0 4(a): give any other recipients of the Work or Derivative Works a copy of this License"
+  met_by = ["repo:tools/onnxruntime/LICENSE-APACHE-2.0~Apache License"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "Apache-2.0 4(b): cause any modified files to carry prominent notices stating that You changed the files"
+  met_by = ["repo:tools/onnxruntime/0001-build-with-zig-for-linux-and-windows.patch~this notice states that"]
 
 # ---------------------------------------------------------------------------------------------
 # The desktop jar's JavaFX
@@ -342,6 +392,11 @@ targets = ["jar", "apk", "linux", "windows"]
   check = "native-pb"
 
   [[origin.generated]]
+  path = "base/assets.pb"
+  tool = "bundletool, for a bundle with assets (the speech model)"
+  check = "assets-pb"
+
+  [[origin.generated]]
   path = "BUNDLE-METADATA/com.android.tools/d8.json"
   tool = "the Android Gradle plugin, recording D8's settings"
   check = "d8-json"
@@ -415,6 +470,24 @@ targets = ["jar", "apk", "linux", "windows"]
   path = "debian-binary"
   tool = "dpkg-deb: the package format's version"
   check = "deb-version"
+
+  # The pacman package's description, file list and menu entry, which build-linux.sh writes itself
+  # instead of running makepkg (2026-12-09).
+
+  [[origin.generated]]
+  path = ".PKGINFO"
+  tool = "tools/installers/build-linux.sh: the pacman package's name, version, size and dependencies"
+  check = "pkginfo"
+
+  [[origin.generated]]
+  path = ".MTREE"
+  tool = "bsdtar, run by tools/installers/build-linux.sh: the pacman package's file list and checksums"
+  check = "mtree"
+
+  [[origin.generated]]
+  path = "usr/share/applications/invmgr.desktop"
+  tool = "tools/installers/build-linux.sh, from tools/installers/InvMgr.desktop"
+  template = "{repo}/tools/installers/InvMgr.desktop"
 
   # The .deb's control file and scripts: ours, in tools/installers/deb/, filled in by jpackage in
   # place of its own templates, which the user decided against on 2026-11-05.
@@ -1108,6 +1181,7 @@ license = "Apache-2.0"
 evidence = [
   "each library's own POM <licenses>: The Apache Software License, Version 2.0 (read 2026-10-29 from the Gradle cache copies of the same versions)",
   "the aars of activity, core, core-ktx, core-viewtree and profileinstaller carry META-INF/androidx/<group>/<name>/LICENSE.txt, the Apache-2.0 text",
+  "fragment 1.1.0, viewpager 1.0.0, customview 1.0.0, loader 1.0.0 and lifecycle-livedata 2.6.2, in the Google Play build only (Play Age Signals needs them): each POM's <licenses>: The Apache Software License, Version 2.0 (read 2026-11-22 from dl.google.com)",
 ]
 targets = ["apk"]
 inputs = [
@@ -1122,6 +1196,9 @@ inputs = [
   "gradle:androidx.profileinstaller:profileinstaller:1.4.0", "gradle:androidx.savedstate:savedstate:1.2.1",
   "gradle:androidx.startup:startup-runtime:1.1.1", "gradle:androidx.tracing:tracing:1.2.0",
   "gradle:androidx.versionedparcelable:versionedparcelable:1.1.1",
+  "gradle:androidx.fragment:fragment:1.1.0", "gradle:androidx.viewpager:viewpager:1.0.0",
+  "gradle:androidx.customview:customview:1.0.0", "gradle:androidx.loader:loader:1.0.0",
+  "gradle:androidx.lifecycle:lifecycle-livedata:2.6.2",
 ]
 # Kotlin-style umbrella entries the build lists, which hold no code: each points at a -jvm jar above.
 metadata_only = ["androidx.annotation:annotation:1.8.1", "androidx.collection:collection:1.4.2"]
@@ -1130,6 +1207,46 @@ metadata_only = ["androidx.annotation:annotation:1.8.1", "androidx.collection:co
   kind = "license-text"
   why = "Apache-2.0 section 4(a): give any other recipients of the Work a copy of this License"
   met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt~Apache License", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt"]
+
+[[origin]]
+id = "google-play-age-signals"
+name = "Google's Play Age Signals library and the two Play services parts it needs, in the Google Play build only"
+url = "https://developer.android.com/google/play/age-signals/overview"
+license = "LicenseRef-Android-SDK-License"
+evidence = [
+  "age-signals-0.0.6.pom, play-services-basement-18.9.0.pom and play-services-tasks-18.2.0.pom, <licenses>: Android Software Development Kit License, https://developer.android.com/studio/terms.html (read 2026-11-22 from dl.google.com)",
+  "the terms at that address, July 27, 2021: 3.1 licenses the SDK 'solely to develop applications for compatible implementations of Android'; 3.4 forbids redistributing 'the SDK or any part of the SDK' except as third-party licenses require; 3.5 leaves open-source components to their own licenses (read 2026-11-22)",
+  "each aar's third_party_licenses.txt lists the open-source parts Google's build used, Apache-2.0 among them (SafeParcelable library, gsfclient); every class inside is in com.google.android.gms or com.google.android.play (read 2026-11-22)",
+]
+targets = ["apk"]
+inputs = [
+  "gradle:com.google.android.play:age-signals:0.0.6",
+  "gradle:com.google.android.gms:play-services-basement:18.9.0",
+  "gradle:com.google.android.gms:play-services-tasks:18.2.0",
+]
+
+  [[origin.obligation]]
+  kind = "license-text"
+  why = "Apache-2.0 section 4(a), for the Apache-licensed parts the libraries list (SafeParcelable library, gsfclient): give any other recipients of the Work a copy of this License"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt~Apache License", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "Android SDK License 3.1 and 3.4: a license to use the SDK to develop applications, and no stated right to redistribute any part of it, though Google's instructions are to compile these libraries into the app, the only way they work"
+  met_by = []
+  gap = "The user decided to ship Google's Play Age Signals library and the Play services parts it needs in the Google Play build only, to meet California's and Alabama's age signal laws; the GitHub build carries none of it (2026-11-22)."
+
+[[origin]]
+id = "google-play-core-common"
+name = "Google's Play Core common library, which Play Age Signals needs, in the Google Play build only"
+url = "https://developer.android.com/guide/playcore"
+license = "LicenseRef-Play-Core-SDK-ToS"
+evidence = [
+  "core-common-2.0.4.pom <licenses>: Play Core Software Development Kit Terms of Service; the aar's LICENSE file holds the terms, last modified September 24, 2020 (read 2026-11-22)",
+  "section 4 of those terms: 'you may copy and distribute Redistributable Code solely for inclusion as part of your API Client ... You will not modify, translate, or create derivative works of Redistributable Code'; InvMgr ships it unmodified",
+]
+targets = ["apk"]
+inputs = ["gradle:com.google.android.play:core-common:2.0.4"]
 
 [[origin]]
 id = "kotlin"
@@ -1222,7 +1339,7 @@ classes = ["javafx/scene/input/KeyCode*"]
 
   [[origin.obligation]]
   kind = "source"
-  why = "GPLv2 section 3: accompany the binary with the complete corresponding source. This copy differs from OpenJFX 21+12's KeyCode.java, so neither OpenJFX archive in the bundle is its source; the file is in Substrate's jar on Maven Central"
+  why = "GPLv2 section 3: accompany the binary with the complete corresponding source. This copy differs from OpenJFX 21+12's KeyCode.java and from Gluon's jfx-static tag's (compared 2026-11-14), so the OpenJFX source in the bundle is not its source; the file is in Substrate's jar on Maven Central"
   met_by = ["release:InvMgr-{version}-apk-third-party-source.zip!InvMgr-{version}-apk-third-party-source/javafx/scene/input/KeyCode.java=992f8a05082ff43f165ceacfb492b0cc0890a36bd4958bc1ccb6e64b92511310"]
 
 [[origin]]
@@ -1230,11 +1347,12 @@ id = "openjfx-android"
 name = "OpenJFX 21 for Android, Gluon's static SDK openjfx-21-ea+11.3-android-aarch64-static.zip"
 version = "21-ea+11.3"
 license = "GPL-2.0-only WITH Classpath-exception-2.0"
-evidence = ["the SDK's src.zip, e.g. javafx.graphics/javafx/scene/Node.java lines 6-8: GPL version 2 only, subject to the Classpath exception"]
+evidence = ["the SDK's src.zip, e.g. javafx.graphics/javafx/scene/Node.java lines 6-8: GPL version 2 only, subject to the Classpath exception",
+            "its source, published by Gluon on 2026-11-11 in answer to https://github.com/gluonhq/substrate/issues/1369: https://github.com/gluonhq/jfx-static at tag 21-ea+11.3, commit a80e358fd1f25bcffed09ac14b0fb836c0b9cce8, which GitHub's tarball of the tag records; upstream OpenJFX one commit before tag 21+12, plus Gluon's static-build changes and build instructions. Of the 2,403 Java files in the SDK's src.zip, 2,293 are byte-identical to the tag's and the other 110 are generated by its build (VersionInfo from its template, 109 WebKit DOM bindings by CodeGeneratorJava.pm), compared 2026-11-14"]
 targets = ["apk"]
 native_inputs = ["{gluon}/javafxStaticSdk/21-ea+11.3/android-aarch64/sdk/lib/*.a"]
 image_classpath = ["{build}/gluonfx/aarch64-android/gvm/tmp/deps/javafx.*.jar"]
-legal_files = "{release}/openjfx-21-b12-source.tar.gz!jfx-21-12/modules/javafx.graphics/src/main/legal/*.md"
+legal_files = "{release}/jfx-static-21-ea-11.3-source.tar.gz!jfx-static-21-ea-11.3/modules/javafx.graphics/src/main/legal/*.md"
 
 
   [[origin.obligation]]
@@ -1250,16 +1368,16 @@ legal_files = "{release}/openjfx-21-b12-source.tar.gz!jfx-21-12/modules/javafx.g
   [[origin.obligation]]
   kind = "source"
   why = "GPLv2 section 3: accompany the binary with the complete corresponding source, including the scripts that control compilation"
+  # Until 1.0.2 the bundle held two stand-ins, upstream OpenJFX 21+12 and the SDK's own src.zip,
+  # under a recorded gap; Gluon's own source replaced them on the user's yes of 2026-11-14.
   met_by = [
-    "release:InvMgr-{version}-apk-third-party-source.zip!InvMgr-{version}-apk-third-party-source/openjfx-21-b12-source.tar.gz=c64e549810747507adf680d8207e540573edb93c100751a97f7a1de3f9a104f7",
-    "release:InvMgr-{version}-apk-third-party-source.zip!InvMgr-{version}-apk-third-party-source/javafx-21-ea-11.3-android-src.zip=24f01eb1396766fd00d24ce816f37e114b8788430174b7f4891791543fc193e0",
+    "release:InvMgr-{version}-apk-third-party-source.zip!InvMgr-{version}-apk-third-party-source/jfx-static-21-ea-11.3-source.tar.gz=211eb7e13c270d2529f8d850ee85fa5595b930e3cc008c52df0fb1ae7589fe5b",
   ]
-  gap = "Gluon builds this SDK from a repository that is not public; its build scripts, its copies of two Android-only classes and any C changes are unconfirmed. The user decided to release without waiting (2026-10-29) and asked Gluon at https://github.com/gluonhq/substrate/issues/1369."
 
   [[origin.component]]
   name = "Independent JPEG Group's JPEG library 9e (in libjavafx_iio.a)"
   license = "IJG"
-  evidence = ["release-source:openjfx-21-b12-source.tar.gz!jfx-21-12/modules/javafx.graphics/src/main/legal/jpeg_fx.md"]
+  evidence = ["release-source:jfx-static-21-ea-11.3-source.tar.gz!jfx-static-21-ea-11.3/modules/javafx.graphics/src/main/legal/jpeg_fx.md (byte-identical to OpenJFX 21+12's, where it was first read)"]
   legal_file = "jpeg_fx.md"
   always = true
 
@@ -1271,7 +1389,7 @@ legal_files = "{release}/openjfx-21-b12-source.tar.gz!jfx-21-12/modules/javafx.g
   [[origin.component]]
   name = "Mesa 3-D Graphics Library 21.0.3 headers (used by libprism_es2_monocle.a)"
   license = "MIT"
-  evidence = ["release-source:openjfx-21-b12-source.tar.gz!jfx-21-12/modules/javafx.graphics/src/main/legal/mesa3d.md"]
+  evidence = ["release-source:jfx-static-21-ea-11.3-source.tar.gz!jfx-static-21-ea-11.3/modules/javafx.graphics/src/main/legal/mesa3d.md (byte-identical to OpenJFX 21+12's, where it was first read)"]
   legal_file = "mesa3d.md"
   always = true
 
@@ -1860,3 +1978,339 @@ targets = ["apk"]
   [[origin.generated]]
   class = "android/os/flagging/AconfigStorageReadException"
   tool = "D8"
+
+# ---------------------------------------------------------------------------------------------
+# Voice Command's desktop speech libraries (built here by tools/desktop/build-voice.sh with Zig,
+# proven leaf by leaf from their link records by voice.py) and the speech model. Every origin was
+# read by two independent readers on 2026-11-12, who then answered each other's disagreements;
+# their reports are kept in docs/research/2026-11-11-onnxruntime-without-msvc/.
+
+[[origin]]
+id = "moonshine"
+name = "Moonshine v0.1.6, Voice Command's speech recognizer, built here with tools/moonshine's patch (speech recognition only)"
+version = "0.1.6"
+url = "https://github.com/moonshine-ai/moonshine"
+license = "MIT"
+evidence = ["repo:tools/moonshine/LICENSE lines 29-51, Moonshine's LICENSE at v0.1.6 (commit d8d8fa29) unchanged: SECTION 1, the MIT License, Copyright (c) 2025 Useful Sensors, Inc. (dba Moonshine AI); line 2 puts all code outside core/third-party under it",
+            "of core/third-party, only utfcpp's headers are included by the 17 objects the speech-only build compiles, and they add no bytes (both readers)",
+            "the phone's libmoonshine.so, built by tools/android/build-moonshine.sh with the Android NDK, links the same 17 objects and 3 static libraries, and its linker map shows no member from a third-party folder (both readers, 2026-11-12)"]
+targets = ["jar", "apk", "linux", "windows"]
+# The desktop builds in build-linux and build-windows, the phone in build.
+native_inputs = ["{work}/moonshine/build-*/*", "{work}/moonshine/build/*"]
+
+  [[origin.component]]
+  name = "Silero VAD, the voice activity model compiled into Moonshine as data"
+  license = "MIT"
+  evidence = ["{voice_sources}/silero-vad-LICENSE, snakers4/silero-vad at commit b163605b3f44c3aadf28f97b125a2f7c461e9a7f: MIT, Copyright (c) 2020-present Silero Team",
+              "core/silero-vad-model-data.h holds silero_vad.onnx of that commit converted to .ort; the byte array is in both built libraries (both readers)"]
+  native = ["{work}/moonshine/build-*/CMakeFiles/moonshine.dir/silero-vad.cpp.o*",
+            "{work}/moonshine/build/CMakeFiles/moonshine.dir/silero-vad.cpp.o*"]
+
+    [[origin.component.obligation]]
+    kind = "notice"
+    why = "MIT: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software"
+    met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/mit-silero-vad.txt~Copyright (c) 2020-present Silero Team", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-silero-vad.txt", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-silero-vad.txt"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "MIT: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/mit-moonshine.txt~Copyright (c) 2025 Useful Sensors, Inc. (dba Moonshine AI)", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-moonshine.txt", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-moonshine.txt"]
+
+[[origin]]
+id = "onnxruntime"
+name = "ONNX Runtime 1.23.2, built here with tools/onnxruntime's patch as a minimal build"
+version = "1.23.2"
+url = "https://github.com/microsoft/onnxruntime"
+license = "MIT AND Apache-2.0 AND MPL-2.0 AND BSD-3-Clause AND BSD-2-Clause AND HPND AND BSL-1.0"
+evidence = ["{voice_sources}/onnxruntime-v1.23.2/LICENSE: MIT, Copyright (c) Microsoft Corporation",
+            "code from others compiled into ONNX Runtime's own objects, from the build's own dependency records (both readers): TensorFlow, Apache-2.0 (common/status.cc:1-2); Caffe2, Apache-2.0 (util/math_cpu.cc:2-4); Caffe's im2col, BSD-2-Clause (math_cpu.cc:428); Torch's col2im, BSD-3-Clause (math_cpu.cc:789); Eigen's thread pool, MPL-2.0 (EigenNonBlockingThreadPool.h); Pillow's resize, HPND (upsamplebase.h:586); dlfcn-win32, MIT (windows/env.cc:763); a MurmurHash3 wrapper, BSD-3-Clause; and the header-only Eigen (MPL-2.0), Boost.Mp11 (BSL-1.0), GSL, date and SafeInt (MIT), each with its section in ThirdPartyNotices.txt",
+            "Eigen at 1d8b82b0: EIGEN_MPL2_ONLY is defined (cmake/adjust_global_compile_flags.cmake:176-178), but no file of that Eigen tests it and no LGPL file remains in it, so it holds no LGPL code because Eigen removed it; its Default/BFloat16.h is Apache-2.0, The TensorFlow Authors (the phone's readers, 2026-11-12)",
+            "MLAS files with a second copyright line under the same MIT License, which ONNX Runtime's LICENSE does not name: Intel Corporation (mlas/lib/cast.cpp:3, rotary_embedding.cpp:3) and Oracle, 2019 and 2022 (reorder.cpp:4) (the phone's readers, 2026-11-12)",
+            "the Windows DLL's version resource names Microsoft Corporation (onnxruntime/core/dll/onnxruntime.rc:31)",
+            "the phone's build, since 2026-11-21 (tools/onnxruntime/source.sh, its android branch, run by tools/android/build-moonshine.sh): the same source, patch and operator list for 64-bit Android with the NDK r28c at API 21, KleidiAI on (its own origin, kleidiai). Before that date the APK carried Moonshine's prebuilt build of the same tag, which was built for API 26 and did not load on Android 5 or 6",
+            "only on 64-bit ARM: MLAS files with second copyright lines under the same MIT License, Amazon.com 2023 (mlas/lib/aarch64/QgemmS8S8KernelSmmla.S:3, sbgemm_kernel_neon.cpp:3 and five more) and Arm Limited 2025 (kai_ukernel_interface.cpp:2, kleidiai/*.cpp); mlas/lib/qdwconv_kernelsize.cpp, BSD-3-Clause, Facebook and Google 2019, which ThirdPartyNotices.txt prints as its XNNPACK section; no XNNPACK code itself (the phone's readers, 2026-11-12, of the prebuilt, which is the same tag's source)",
+            "only on Android: core/platform/android/cxa_demangle.cc, MIT, Copyright (c) Microsoft Corporation (lines 1-2), which the phone's link record names",
+            "no network calls on the phone: none of socket, connect, send or getaddrinfo among the phone build's dynamic imports (llvm-readelf --dyn-syms, 2026-11-21, as for the prebuilt on 2026-11-12)"]
+targets = ["jar", "linux", "windows", "apk"]
+pe_company = ["Microsoft Corporation"]
+native_inputs = ["{work}/ort-*/cmake/libonnxruntime_*.a", "{work}/ort-*/cmake/CMakeFiles/onnxruntime.dir/*",
+                 # What Moonshine links against: the same library, or its import library.
+                 "{work}/moonshine/core/third-party/onnxruntime/lib/*"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "MIT: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/mit-onnxruntime.txt~Copyright (c) Microsoft Corporation", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-onnxruntime.txt", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-onnxruntime.txt"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "Apache-2.0 4(a), BSD-2/3-Clause, HPND, MIT for the code from others inside ONNX Runtime's own objects: their notices and license texts, which ThirdPartyNotices.txt carries section by section"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt~Pillow", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt", "artifact:com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt~Caffe", "artifact:com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt~SafeInt", "artifact:com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt~XNNPACK", "artifact:com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt~Mozilla Public License", "artifact:com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt~Apache License", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt"]
+
+  [[origin.obligation]]
+  kind = "credit"
+  why = "MPL-2.0 3.2(a): distributing the Executable Form, inform recipients how they can obtain a copy of the Source Code Form by reasonable means"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33 and https://github.com/microsoft/onnxruntime/tree/v1.23.2", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33 and https://github.com/microsoft/onnxruntime/tree/v1.23.2"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "MIT, for the MLAS files that also carry Intel's and Oracle's copyright lines, and on 64-bit ARM Amazon's and Arm's: the above copyright notice shall be included in all copies or substantial portions"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~Copyright (c) Intel Corporation; and Copyright (c) 2019, 2022, Oracle and/or its affiliates", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~Copyright 2023 Amazon.com, Inc. or its affiliates; Copyright 2025 Arm Limited and/or its affiliates; Copyright (c) Intel Corporation; and Copyright (c) 2019, 2022, Oracle and/or its affiliates"]
+
+[[origin]]
+id = "abseil-cpp"
+name = "Abseil 20250512.0, inside ONNX Runtime"
+version = "20250512.0"
+url = "https://github.com/abseil/abseil-cpp"
+license = "Apache-2.0"
+evidence = ["{voice_sources}/github.com/abseil/abseil-cpp/archive/refs/tags/20250512.0.zip!abseil-cpp-20250512.0/LICENSE: Apache License 2.0; no NOTICE file in the archive"]
+targets = ["jar", "linux", "windows", "apk"]
+native_inputs = ["{work}/ort-*/cmake/_deps/abseil_cpp-build/*"]
+
+  [[origin.obligation]]
+  kind = "license-text"
+  why = "Apache-2.0 4(a): give any other recipients of the Work or Derivative Works a copy of this License"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt~Apache License", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt"]
+
+[[origin]]
+id = "onnx"
+name = "ONNX 1.18.0 (libonnx, libonnx_proto), inside ONNX Runtime"
+version = "1.18.0"
+url = "https://github.com/onnx/onnx"
+license = "Apache-2.0"
+evidence = ["{voice_sources}/github.com/onnx/onnx/archive/refs/tags/v1.18.0.zip!onnx-1.18.0/LICENSE: Apache License 2.0; no NOTICE file in the archive"]
+targets = ["jar", "linux", "windows", "apk"]
+native_inputs = ["{work}/ort-*/cmake/_deps/onnx-build/*"]
+
+  [[origin.obligation]]
+  kind = "license-text"
+  why = "Apache-2.0 4(a): give any other recipients of the Work or Derivative Works a copy of this License"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt~Apache License", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt"]
+
+[[origin]]
+id = "flatbuffers"
+name = "FlatBuffers 23.5.26, inside ONNX Runtime"
+version = "23.5.26"
+url = "https://github.com/google/flatbuffers"
+license = "Apache-2.0"
+evidence = ["{voice_sources}/github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip!flatbuffers-23.5.26/LICENSE: Apache License 2.0; no NOTICE file in the archive"]
+targets = ["jar", "linux", "windows"]
+native_inputs = ["{work}/ort-*/cmake/_deps/flatbuffers-build/*"]
+
+  [[origin.obligation]]
+  kind = "license-text"
+  why = "Apache-2.0 4(a): give any other recipients of the Work or Derivative Works a copy of this License"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt~Apache License", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt"]
+
+[[origin]]
+id = "protobuf"
+name = "Protocol Buffers 21.12 (protobuf-lite), inside ONNX Runtime"
+version = "21.12"
+url = "https://github.com/protocolbuffers/protobuf"
+license = "BSD-3-Clause"
+evidence = ["{voice_sources}/github.com/protocolbuffers/protobuf/archive/refs/tags/v21.12.zip!protobuf-21.12/LICENSE: BSD 3-Clause, Copyright 2008 Google Inc."]
+targets = ["jar", "linux", "windows", "apk"]
+native_inputs = ["{work}/ort-*/cmake/_deps/protobuf-build/*"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "BSD-3-Clause: redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt~Copyright 2008 Google Inc.", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt"]
+
+[[origin]]
+id = "pytorch-cpuinfo"
+name = "cpuinfo 8a1772a0, inside ONNX Runtime"
+version = "8a1772a0"
+url = "https://github.com/pytorch/cpuinfo"
+license = "BSD-2-Clause"
+evidence = ["{voice_sources}/github.com/pytorch/cpuinfo/archive/8a1772a0c5c447df2d18edf33ec4603a8c9c04a6.zip!cpuinfo-8a1772a0c5c447df2d18edf33ec4603a8c9c04a6/LICENSE: BSD 2-Clause, Copyright (c) 2019 Google LLC, (c) 2017-2018 Facebook Inc., (C) 2012-2017 Georgia Institute of Technology",
+            "on the phone also its ARM and Android code: src/arm has no other license; its Android logging is its own src/log.c:142-184, and its clog sub-library is not built (both of the phone's readers, 2026-11-12, read again that day: cpuinfo's CMakeLists.txt never names clog)"]
+targets = ["jar", "linux", "windows", "apk"]
+native_inputs = ["{work}/ort-*/cmake/_deps/pytorch_cpuinfo-build/*"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "BSD-2-Clause: redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt~Facebook Inc", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt"]
+
+[[origin]]
+id = "re2"
+name = "RE2 2024-07-02, named on ONNX Runtime's link line, none of its code linked"
+version = "2024-07-02"
+url = "https://github.com/google/re2"
+license = "BSD-3-Clause"
+evidence = ["{voice_sources}/github.com/google/re2/archive/refs/tags/2024-07-02.zip!re2-2024-07-02/LICENSE: BSD 3-Clause; util/rune.cc:1-13 adds Lucent's notice for the Plan 9 UTF code. Both readers found none of RE2's code in either library: rune.cc's six functions absent, RE2's own strings absent, and the only ONNX Runtime objects that call RE2 belong to kernels the minimal build leaves out"]
+targets = ["jar", "linux", "windows"]
+native_inputs = ["{work}/ort-*/cmake/_deps/re2-build/*"]
+
+[[origin]]
+id = "llvm-runtimes"
+name = "libc++, libc++abi and libunwind, LLVM's, as Zig 0.17.0 ships and builds them"
+version = "Zig 0.17.0"
+url = "https://ziglang.org"
+license = "Apache-2.0 WITH LLVM-exception"
+evidence = ["{zig_install}/lib/libcxx, lib/libcxxabi, lib/libunwind: every source file's header names Apache License v2.0 with LLVM Exceptions; the exception lets portions embedded in object form by compiling be redistributed without Apache-2.0's sections 4(a), 4(b) and 4(d), so nothing is owed (both readers)"]
+targets = ["jar", "linux", "windows"]
+native_inputs = ["{zig-cache}/libc++.a", "{zig-cache}/libc++abi.a", "{zig-cache}/libunwind.a",
+                 "{zig-cache}/c++.lib", "{zig-cache}/c++abi.lib", "{zig-cache}/unwind.lib"]
+
+[[origin]]
+id = "zig-runtime"
+name = "Zig 0.17.0's runtime support code: compiler_rt and its own C library parts"
+version = "0.17.0"
+url = "https://ziglang.org"
+license = "MIT"
+evidence = ["{zig_install}/LICENSE: The MIT License (Expat), Copyright (c) Zig contributors"]
+targets = ["jar", "linux", "windows"]
+native_inputs = ["{zig-cache}/libcompiler_rt.a", "{zig-cache}/compiler_rt.lib", "{zig-cache}/zigc.lib"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "MIT: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/mit-zig.txt~Zig contributors", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-zig.txt"]
+
+  [[origin.component]]
+  name = "musl's math routines, ported into Zig's compiler_rt (sin, cos, exp, log, floor, fmod, sqrt and others)"
+  license = "MIT"
+  evidence = ["{zig_install}/lib/compiler_rt/cos.zig, exp.zig and others: Ported from musl, which is licensed under the MIT license; musl's COPYRIGHT at {zig_install}/lib/libc/musl/COPYRIGHT",
+              "in all three Windows DLLs and in libonnxruntime.so.1 (both readers, matched against the build's cached objects)"]
+  always = true
+
+    [[origin.component.obligation]]
+    kind = "notice"
+    why = "MIT (musl): the above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software"
+    met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/mit-musl.txt~Rich Felker", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-musl.txt"]
+
+  [[origin.component]]
+  name = "Sun Microsystems' fdlibm, under musl's sine, cosine and reduction routines"
+  license = "SunPro"
+  evidence = ["{zig_install}/lib/libc/musl/src/math/__sin.c lines 3-9: Copyright (C) 1993 by Sun Microsystems; permission granted provided that this notice is preserved. Zig's ports drop the notice, so the app carries it"]
+  always = true
+
+    [[origin.component.obligation]]
+    kind = "notice"
+    why = "SunPro: Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved"
+    met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/sun-fdlibm.txt~Sun Microsystems", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/sun-fdlibm.txt"]
+
+[[origin]]
+id = "mingw-w64"
+name = "MinGW-w64 15.0.0's runtime as Zig 0.17.0 ships and builds it: start-up code, libmingw32 and the import libraries"
+version = "15.0.0"
+url = "https://www.mingw-w64.org"
+license = "ZPL-2.1 AND LicenseRef-public-domain"
+evidence = ["{zig_install}/lib/libc/mingw/COPYING lines 1-3: the ZPL 2.1, except parts prominently marked public domain, BSD or LGPL; no GPL or LGPL code found among what is linked (both readers)",
+            "{zig_install}/lib/libc/include/any-windows-any/_mingw_mac.h: version 15.0.0"]
+targets = ["jar", "linux", "windows"]
+native_inputs = ["{zig-cache}/dllcrt2.obj", "{zig-cache}/libmingw32.lib", "{zig-cache}/kernel32.lib",
+                 "{zig-cache}/user32.lib", "{zig-cache}/advapi32.lib", "{zig-cache}/ntdll.lib",
+                 "{zig-cache}/shell32.lib", "{zig-cache}/ole32.lib", "{zig-cache}/oleaut32.lib",
+                 "{zig-cache}/gdi32.lib", "{zig-cache}/comdlg32.lib", "{zig-cache}/winspool.lib",
+                 "{zig-cache}/dbghelp.lib", "{zig-cache}/api-ms-win-*.lib"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "ZPL-2.1 clause 2: redistributions in binary form must reproduce applicable copyright statements and notices, this list of conditions, and the following disclaimer in the documentation"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/zpl-mingw-w64.txt~Zope Public License (ZPL) Version 2.1", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/zpl-mingw-w64.txt"]
+
+  [[origin.component]]
+  name = "gdtoa, David M. Gay's number conversion, a member of libmingw32 linked into libmoonshine.dll and onnxruntime.dll"
+  license = "SMLNJ"
+  evidence = ["{zig_install}/lib/libc/mingw/gdtoa/strtodg.c lines 3-25: Copyright (C) 1998-2001 by Lucent Technologies; the notice and disclaimer must appear in supporting documentation"]
+  always = true
+
+    [[origin.component.obligation]]
+    kind = "notice"
+    why = "Lucent (SMLNJ): the above copyright notice appear in all copies and that both that the copyright notice and this permission notice and warranty disclaimer appear in supporting documentation"
+    met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/lucent-gdtoa.txt~Lucent Technologies", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/lucent-gdtoa.txt"]
+
+  [[origin.component]]
+  name = "winpthreads, MinGW-w64's threads, linked into onnxruntime.dll"
+  license = "MIT AND BSD-3-Clause"
+  evidence = ["{zig_install}/lib/libc/mingw/winpthreads/cond.c lines 1-20: MIT, Copyright (c) 2011-2016 mingw-w64 project",
+              "{voice_sources}/winpthreads-COPYING (mingw-w64 at commit a215715f): adds a BSD 3-Clause notice for the parts derived from Lockless Inc.'s library"]
+  always = true
+
+    [[origin.component.obligation]]
+    kind = "notice"
+    why = "MIT, and BSD-3-Clause for Lockless Inc.'s part: the notices and conditions reproduced in the documentation"
+    met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/winpthreads.txt~Lockless Inc.", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/winpthreads.txt"]
+
+[[origin]]
+id = "glibc-pieces"
+name = "glibc's libc_nonshared.a and link-time stubs, as Zig 0.17.0 ships them, in the Linux speech libraries"
+version = "Zig 0.17.0"
+url = "https://www.gnu.org/software/libc/"
+license = "LGPL-2.1-or-later WITH GCC-exception-2.0-note"
+evidence = ["{zig_install}/lib/libc/glibc/io/fstat64-2.32.c: LGPL 2.1 or later, plus unlimited permission to link the compiled file with other programs and distribute them without restriction from its use; libc_nonshared.a is the stat and fstat wrappers built from such files",
+            "the stub libc.so.6, libm.so.6 and others only name the system's own libraries in the result (DT_NEEDED and symbol versions); no code of theirs is copied (both readers)"]
+targets = ["jar", "linux", "windows"]
+native_inputs = ["{zig-cache}/libc_nonshared.a", "{zig-cache}/lib*.so.[0-9]*"]
+
+# ---------------------------------------------------------------------------------------------
+# Voice Command's phone speech libraries, both built here by tools/android/build-moonshine.sh and
+# proven from their link records: libmoonshine.so by the moonshine origin above, libonnxruntime.so
+# (built here since 2026-11-21, for Android 5.0, in place of Moonshine's prebuilt for Android 8.0)
+# by the same origins as the desktop's ONNX Runtime and by kleidiai below, which only the phone's
+# build has, and both by the NDK's runtimes below. The prebuilt was read by two independent readers
+# on 2026-11-12, who then answered each other's disagreements; their reports are kept in
+# docs/research/2026-11-11-onnxruntime-without-msvc/, and what they read of the shared source is
+# kept in the origins it now belongs to.
+
+[[origin]]
+id = "kleidiai"
+name = "KleidiAI 1.9.0, Arm's matrix kernels, inside ONNX Runtime for Android"
+version = "1.9.0"
+url = "https://github.com/ARM-software/kleidiai"
+license = "Apache-2.0"
+evidence = ["{voice_sources}/github.com/ARM-software/kleidiai/archive/refs/tags/v1.9.0.tar.gz (SHA-1 matches ONNX Runtime's cmake/deps.txt; SHA-256 3c025a30... pinned in tools/onnxruntime/source.sh, 2026-11-21): all 258 files under kai/ carry SPDX-License-Identifier: Apache-2.0, Copyright Arm Limited; LICENSES/BSD-3-Clause.txt covers only the bundled googletest zip, which is not built; no NOTICE file (both of the phone's readers, 2026-11-12)"]
+targets = ["apk"]
+native_inputs = ["{work}/ort-*/cmake/_deps/kleidiai-build/*"]
+
+  [[origin.obligation]]
+  kind = "license-text"
+  why = "Apache-2.0 4(a): give any other recipients of the Work or Derivative Works a copy of this License"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt~Apache License", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt", "artifact:com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt~KleidiAI"]
+
+[[origin]]
+id = "android-ndk-llvm-runtimes"
+name = "libc++, libc++abi, libunwind and the compiler's builtins, LLVM's, as the Android NDK r28c ships them"
+version = "NDK r28c (28.2.13676358)"
+url = "https://developer.android.com/ndk"
+license = "Apache-2.0 WITH LLVM-exception"
+evidence = [
+  "{gluon}/Android/ndk/28.2.13676358/NOTICE.toolchain lines 1833-2054: the LLVM Project is under the Apache License v2.0 with LLVM Exceptions; the exception lets portions embedded in object form by compiling be redistributed without Apache-2.0's sections 4(a), 4(b) and 4(d), so nothing is owed (both readers)",
+  "every libc++ header under toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1 carries SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception, and so does the source of every member libmoonshine.so's map takes, at the NDK clang's LLVM base revision 3b5e7c83 (both readers, read on GitHub 2026-11-12)",
+  "NOTICE.toolchain also prints LLVM's legacy University of Illinois and MIT licenses for libc++, libc++abi and compiler-rt; LLVM's DeveloperPolicy says a small share of old code is still only under them, and that the runtimes are also under MIT so that applications they are linked into are not bound by the binary redistribution clause. The same position as llvm-runtimes, for the desktop's copies (both readers)",
+  "libmoonshine.so's map takes no Ryu member (charconv, d2s) and no Unicode table of std::format (reader B)",
+  "libonnxruntime.so, built here since 2026-11-21, takes more members than libmoonshine.so (std::filesystem, future, locale, iostream, variant and others): every one of their sources at 3b5e7c83 carries SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception, 31 read 2026-11-21 from raw.githubusercontent.com/llvm/llvm-project/3b5e7c83a6e226d5bd7ed2e9b67449b64812074c and the rest among those the 2026-11-12 readers fetched; its map takes no Ryu member and no Unicode table either",
+]
+targets = ["apk"]
+native_inputs = ["{gluon}/Android/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_static.a",
+                 "{gluon}/Android/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++abi.a",
+                 "{gluon}/Android/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux/aarch64/libunwind.a",
+                 "{gluon}/Android/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux/libclang_rt.builtins-aarch64-android.a"]
+
+# ---------------------------------------------------------------------------------------------
+# The speech model, which the desktop and the phone both carry.
+
+[[origin]]
+id = "moonshine-model"
+name = "Moonshine v2 Small streaming English model (small-streaming-en, files of 2026-11-02)"
+url = "https://github.com/moonshine-ai/moonshine"
+license = "MIT"
+evidence = ["repo:tools/moonshine/LICENSE lines 2-3 and SECTION 1: Moonshine's models are MIT by default, and the English ones are",
+            "Still unanswered on 2026-12-08 (moonshine-ai/moonshine#244, asked 2026-11-06, nudged 2026-11-21): its tokenizer holds Llama 2's vocabulary, 31,999 of 32,000 ids with the same token (both readers re-read it), which Meta's Llama 2 license may cover; docs/research/2026-11-05-offline-speech-engines/license-check-moonshine-2026-11-06.md"]
+targets = ["jar", "apk", "linux", "windows"]
+inputs = ["dir:{repo}/src/android/assets/moonshine-small-streaming-en"]
+files = ["*com/modcritic/invmgr/voice/model/*", "*moonshine-small-streaming-en/*"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "MIT: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software"
+  met_by = ["artifact:com/modcritic/invmgr/ui/licenses/texts/mit-moonshine.txt~Copyright (c) 2025 Useful Sensors, Inc. (dba Moonshine AI)", "artifact:com/modcritic/invmgr/ui/licenses/desktop.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-moonshine.txt", "artifact:com/modcritic/invmgr/ui/licenses/android.txt~/com/modcritic/invmgr/ui/licenses/texts/mit-moonshine.txt"]
+
+  [[origin.obligation]]
+  kind = "notice"
+  why = "If Meta's Llama 2 Community License covers the tokenizer's vocabulary, which Moonshine labels MIT, its section 1.b asks for a copy of Meta's agreement, a Notice file (\"Llama 2 is licensed under the LLAMA 2 Community License, Copyright (c) Meta Platforms, Inc. All Rights Reserved.\") and use within Meta's Acceptable Use Policy"
+  met_by = []
+  gap = "The user decided to release Voice Command on Moonshine's MIT label without Moonshine's answer to moonshine-ai/moonshine#244, after 17 days of silence: \"Release on MIT label\" (2026-12-08), as planned on 2026-11-21: \"If they haven't responded in 2 weeks, I might just release it anyway, going with the fact that it's their claim that it's all under MIT. They may never respond.\""

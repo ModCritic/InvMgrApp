@@ -1,0 +1,17 @@
+# Notes where every packet is going that is not addressed to loopback itself. Inside the seal every
+# route leads into loopback, so a packet bound for a real address passes this hook on its way out,
+# gets its destination added to a set here, and is then dropped by the kernel, since no interface
+# owns that address. inside.sh loads this; sealed.py reads the sets afterwards.
+table inet watch {
+    set out4 { type ipv4_addr . inet_proto . inet_service; flags dynamic; }
+    set out6 { type ipv6_addr . inet_proto . inet_service; flags dynamic; }
+    set other4 { type ipv4_addr . inet_proto; flags dynamic; }
+    set other6 { type ipv6_addr . inet_proto; flags dynamic; }
+    chain out {
+        type filter hook output priority 0; policy accept;
+        meta l4proto { tcp, udp } ip daddr != 127.0.0.0/8 add @out4 { ip daddr . meta l4proto . th dport }
+        meta l4proto != { tcp, udp } ip daddr != 127.0.0.0/8 add @other4 { ip daddr . meta l4proto }
+        meta l4proto { tcp, udp } ip6 daddr != ::1 add @out6 { ip6 daddr . meta l4proto . th dport }
+        meta l4proto != { tcp, udp } ip6 daddr != ::1 add @other6 { ip6 daddr . meta l4proto }
+    }
+}

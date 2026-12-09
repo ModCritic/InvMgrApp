@@ -1,0 +1,59 @@
+From bbbb361aa6003890bc711d6c45fb999521ffd1ae Mon Sep 17 00:00:00 2001
+From: Asteroid <26846254+ModCritic@users.noreply.github.com>
+Date: Fri, 6 Nov 2026 22:37:08 -0600
+Subject: [PATCH] Copy the application's own native libraries into the APK
+
+An application that ships a native library beside its own code puts it
+in src/android/jniLibs/arm64-v8a, and every .so file there is copied
+into the generated project's jniLibs next to libsubstrate.so, the way
+src/android/res and src/android/java are already copied. The generated
+project is deleted and extracted again on every build, so a library
+placed in it directly would not survive.
+
+Version 0.0.69-invmgr4, made for InvMgr:
+https://github.com/ModCritic/InvMgrApp
+---
+ gradle.properties                                 |  2 +-
+ .../target/AndroidTargetConfiguration.java        | 15 +++++++++++++++
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/gradle.properties b/gradle.properties
+index 8eb60f3..0170b86 100644
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -1,5 +1,5 @@
+ # Substrate Version
+-version = 0.0.69-invmgr3
++version = 0.0.69-invmgr4
+ 
+ jUnitVersion = 5.3.1
+ 
+diff --git a/src/main/java/com/gluonhq/substrate/target/AndroidTargetConfiguration.java b/src/main/java/com/gluonhq/substrate/target/AndroidTargetConfiguration.java
+index 3150b91..fd9d326 100644
+--- a/src/main/java/com/gluonhq/substrate/target/AndroidTargetConfiguration.java
++++ b/src/main/java/com/gluonhq/substrate/target/AndroidTargetConfiguration.java
+@@ -463,6 +463,21 @@ public class AndroidTargetConfiguration extends PosixTargetConfiguration {
+ 
+         Path libsubstrate = paths.getAppPath().resolve(getLinkOutputName());
+         Files.copy(libsubstrate, projectLibsLocation.resolve("libsubstrate.so"), StandardCopyOption.REPLACE_EXISTING);
++
++        // Native libraries the application ships beside its own, from
++        // src/android/jniLibs/arm64-v8a, the way src/android/res and src/android/java are
++        // copied. The generated project is deleted and extracted again on every build, so a
++        // library put straight into its jniLibs would not survive to the next one.
++        Path userLibs = paths.getSourcePath().resolve(projectConfiguration.getTargetTriplet().getOs())
++                .resolve("jniLibs").resolve("arm64-v8a");
++        if (Files.isDirectory(userLibs)) {
++            try (var libs = Files.list(userLibs)) {
++                for (Path lib : (Iterable<Path>) libs.filter(p -> p.toString().endsWith(".so"))::iterator) {
++                    Logger.logDebug("Copying application native library " + lib.getFileName());
++                    Files.copy(lib, projectLibsLocation.resolve(lib.getFileName()), StandardCopyOption.REPLACE_EXISTING);
++                }
++            }
++        }
+     }
+ 
+     /**
+-- 
+2.56.0
+

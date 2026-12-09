@@ -47,6 +47,15 @@ class ThreeDTouchTest extends ApplicationTest {
     private static final int REFERENCE_WIDTH = 2560;
     private static final int REFERENCE_HEIGHT = 1440;
 
+    /**
+     * Which way a finger steers here, as a sign: -1. Every app in this class starts with no
+     * settings file, so it has the setting's default, Invert look and pan on, and a finger pulls
+     * the room along: dragged right it turns the camera left, and two fingers slid right move it
+     * west. {@code WalkGestureTest} owns both directions; this only has to know which one an app
+     * starts in, and {@link #switchedOffAFingerSteersTheOriginalWay} checks the other end to end.
+     */
+    private static final double PULL = -1;
+
     /** Somewhere in the middle of the window, well away from the joystick and the return button. */
     private static final double OPEN_X = REFERENCE_WIDTH / 2.0;
     private static final double OPEN_Y = REFERENCE_HEIGHT / 2.0;
@@ -284,11 +293,37 @@ class ThreeDTouchTest extends ApplicationTest {
         touch(TouchEvent.TOUCH_PRESSED, 1, app.view3d(), OPEN_X, OPEN_Y);
         touch(TouchEvent.TOUCH_MOVED, 1, app.view3d(), OPEN_X + 100, OPEN_Y);
 
-        assertEquals(before + 100 * com.modcritic.invmgr.threed.WalkGesture.LOOK_SENS_RAD_PER_PX,
-                app.view3d().camera().yaw, 1e-9, "100 px right is 0.6 rad of yaw");
+        assertEquals(before + PULL * 100 * com.modcritic.invmgr.threed.WalkGesture.LOOK_SENS_RAD_PER_PX,
+                app.view3d().camera().yaw, 1e-9, "100 px right is 0.6 rad of yaw, to the left");
         assertFalse(app.view3d().controls().joystick().isActive(),
                 "a finger in the middle of the room is not on the stick");
         assertEquals(0, stick().knob().getTranslateX(), 0.001, "and must not move the knob");
+    }
+
+    @Test
+    @DisplayName("switched off in Settings after the first touch, a finger steers the original's way again")
+    void switchedOffAFingerSteersTheOriginalWay() {
+        openTouchThreeD();
+        Node toggle = app.menuWindow().invertLookAndPanToggle();
+        assertTrue(app.view3d().controls().gesture().isInverted(), "on, as every app starts");
+        assertTrue(toggle.isDisabled(), "a desktop that has sent no touch grays the switch out");
+
+        // A tap on the room is the first touch this computer has sent, which is what lets the switch
+        // be used on a desktop.
+        touch(TouchEvent.TOUCH_PRESSED, 1, app.view3d(), OPEN_X, OPEN_Y);
+        touch(TouchEvent.TOUCH_RELEASED, 1, app.view3d(), OPEN_X, OPEN_Y);
+        assertFalse(toggle.isDisabled(), "after a touch it can be used");
+        assertTrue(app.settings().touchscreenSeen, "and the app remembers there is a touchscreen");
+
+        interact(() -> app.menuWindow().invertLookAndPanToggle().fire());
+        assertFalse(app.settings().invertLookAndPan, "pressing it switches the setting off");
+        assertFalse(app.view3d().controls().gesture().isInverted(), "and the 3D view hears it");
+
+        double before = app.view3d().camera().yaw;
+        touch(TouchEvent.TOUCH_PRESSED, 1, app.view3d(), OPEN_X, OPEN_Y);
+        touch(TouchEvent.TOUCH_MOVED, 1, app.view3d(), OPEN_X + 100, OPEN_Y);
+        assertEquals(before + 0.6, app.view3d().camera().yaw, 1e-9,
+                "100 px right turns 0.6 rad to the right, as the original does");
     }
 
     @Test
@@ -320,7 +355,7 @@ class ThreeDTouchTest extends ApplicationTest {
                 "the thumb must still be holding the stick");
         assertEquals(1, app.view3d().controls().joystick().forward(), 0.001,
                 "and still asking for full speed");
-        assertEquals(yawBefore + 50 * com.modcritic.invmgr.threed.WalkGesture.LOOK_SENS_RAD_PER_PX,
+        assertEquals(yawBefore + PULL * 50 * com.modcritic.invmgr.threed.WalkGesture.LOOK_SENS_RAD_PER_PX,
                 app.view3d().camera().yaw, 1e-9,
                 "the second finger must be a one-finger look, not half of a two-finger pan");
     }
@@ -338,8 +373,8 @@ class ThreeDTouchTest extends ApplicationTest {
         touchPair(TouchEvent.TOUCH_MOVED, app.view3d(),
                 OPEN_X - 20, OPEN_Y, OPEN_X + 80, OPEN_Y);
 
-        assertEquals(before.x + 30 * com.modcritic.invmgr.threed.WalkGesture.PAN_SENS_FT_PER_PX,
-                app.view3d().camera().x, 1e-9, "the midpoint moved 30 px right: 0.9 ft east");
+        assertEquals(before.x + PULL * 30 * com.modcritic.invmgr.threed.WalkGesture.PAN_SENS_FT_PER_PX,
+                app.view3d().camera().x, 1e-9, "the midpoint moved 30 px right: 0.9 ft west");
         assertEquals(before.z, app.view3d().camera().z, 1e-9,
                 "a slide at yaw 0 must not also carry you north");
         assertEquals(before.yaw, app.view3d().camera().yaw, 1e-9,
@@ -528,7 +563,7 @@ class ThreeDTouchTest extends ApplicationTest {
 
         assertEquals(xAfterLift, app.view3d().camera().x, 1e-9,
                 "one finger left must look, not go on panning");
-        assertEquals(before.yaw + 60 * com.modcritic.invmgr.threed.WalkGesture.LOOK_SENS_RAD_PER_PX,
+        assertEquals(before.yaw + PULL * 60 * com.modcritic.invmgr.threed.WalkGesture.LOOK_SENS_RAD_PER_PX,
                 app.view3d().camera().yaw, 1e-9, "and look by its own 60 px");
     }
 
@@ -601,7 +636,7 @@ class ThreeDTouchTest extends ApplicationTest {
                 after, 2, false, false, false, false)));
         WaitForAsyncUtils.waitForFxEvents();
 
-        assertEquals(before + 50 * com.modcritic.invmgr.threed.WalkGesture.LOOK_SENS_RAD_PER_PX,
+        assertEquals(before + PULL * 50 * com.modcritic.invmgr.threed.WalkGesture.LOOK_SENS_RAD_PER_PX,
                 app.view3d().camera().yaw, 1e-9,
                 "and it must actually look when it moves, not sit dead until it lifts");
     }

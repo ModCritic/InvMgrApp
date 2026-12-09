@@ -63,14 +63,15 @@ Download `InvMgr-<version>-windows-x64-setup.exe` and run it. It installs for yo
 It needs 64-bit Windows 10 or newer. The setup isn't signed, so Windows may show a SmartScreen warning the first time you run it. It's been tested on Windows 10 in a virtual machine.
 
 ### Linux
-Four downloads, each carrying its own Java:
+Five downloads, each carrying its own Java:
 
 - `InvMgr-<version>-x86_64.AppImage`: one file; mark it executable and run it.
 - `InvMgr-<version>-linux-x64.tar.gz`: unpack it anywhere and run `InvMgr/bin/InvMgr`.
 - `invmgr_<version>-1_amd64.deb` for Debian, Ubuntu and their relatives: `sudo apt install ./invmgr_<version>-1_amd64.deb`
 - `invmgr-<version>-1.x86_64.rpm` for Fedora and its relatives: `sudo dnf install ./invmgr-<version>-1.x86_64.rpm`
+- `invmgr-<version>-1-x86_64.pkg.tar.zst` for Arch Linux and its relatives: `sudo pacman -U invmgr-<version>-1-x86_64.pkg.tar.zst`
 
-The two packages install to `/opt/invmgr` and add InvMgr to the app menu. All four have been tested on Debian testing, Ubuntu 26.04 and Fedora 45, on 64-bit x86.
+The three packages install to `/opt/invmgr` and add InvMgr to the app menu. All five have been tested on Debian testing, Ubuntu 26.04, Fedora 45 and Arch Linux, on 64-bit x86.
 
 ### Any desktop, with Java
 Download the jar from Releases and run it with Java 17 or newer:

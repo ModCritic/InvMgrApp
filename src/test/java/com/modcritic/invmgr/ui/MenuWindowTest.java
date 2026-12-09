@@ -7,7 +7,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * The Menu window's size on a phone, worked out without a phone or a window.
+ * The Menu window's size, worked out without a phone or a window: its width on a phone, and how
+ * tall each page is.
  *
  * <p>The rule is the user's, from 2026-09-24: half the height of the phone held upright, and the
  * same size on its side. Each case below is a screen whose numbers make one of the limits in
@@ -27,6 +28,52 @@ class MenuWindowTest {
     void theTestPhone() {
         assertEquals(334, MenuWindow.phoneSide(360, 740, UPRIGHT));
         assertEquals(334, MenuWindow.phoneSide(740, 360, SIDEWAYS));
+    }
+
+    // ------------------------------------------------------------- page heights
+
+    @Test
+    @DisplayName("Settings is 40 percent taller than the square, rounded to a whole pixel")
+    void settingsIsTaller() {
+        assertEquals(468, MenuWindow.pageHeight(MenuWindow.Page.SETTINGS, 334, 0, 668),
+                "334 x 1.4 is 467.6; the test phone upright has 668 between its bars");
+        assertEquals(468, MenuWindow.pageHeight(MenuWindow.Page.SETTINGS, 334, 0, 784),
+                "a desktop's 800 px window has room for it too");
+    }
+
+    @Test
+    @DisplayName("the Menu is exactly as tall as its entries need, and never shorter than the square")
+    void theMenuFitsItsEntries() {
+        assertEquals(383, MenuWindow.pageHeight(MenuWindow.Page.MENU, 334, 383, 668),
+                "the test phone's six entries need 383");
+        assertEquals(384, MenuWindow.pageHeight(MenuWindow.Page.MENU, 334, 383.2, 668),
+                "a fraction of a pixel short would scroll, so it rounds up");
+        assertEquals(334, MenuWindow.pageHeight(MenuWindow.Page.MENU, 334, 300, 784),
+                "a desktop's entries need less than the square, which it keeps");
+    }
+
+    @Test
+    @DisplayName("every other page stays the square")
+    void theOtherPagesStaySquare() {
+        for (MenuWindow.Page page : MenuWindow.Page.values()) {
+            if (page != MenuWindow.Page.MENU && page != MenuWindow.Page.SETTINGS) {
+                assertEquals(334, MenuWindow.pageHeight(page, 334, 383, 668), page.name());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("neither taller page grows past the screen, and none shrinks below the square")
+    void theScreenLimitsTheHeight() {
+        // The test phone on its side has 336 below the clock: both stop there.
+        assertEquals(336, MenuWindow.pageHeight(MenuWindow.Page.SETTINGS, 334, 0, 336));
+        assertEquals(336, MenuWindow.pageHeight(MenuWindow.Page.MENU, 334, 383, 336));
+        // Less room than the square: the square, which phoneSide has already fitted to the screen.
+        assertEquals(288, MenuWindow.pageHeight(MenuWindow.Page.SETTINGS, 288, 0, 288));
+        assertEquals(334, MenuWindow.pageHeight(MenuWindow.Page.SETTINGS, 334, 0, -16),
+                "before the window has a size at all, the square");
+        assertEquals(400, MenuWindow.pageHeight(MenuWindow.Page.SETTINGS, 334, 0, 400.7),
+                "a fraction of room is not a pixel the window can have");
     }
 
     @Test

@@ -25,9 +25,9 @@ import org.testfx.framework.junit5.ApplicationTest;
 import org.testfx.util.WaitForAsyncUtils;
 
 /**
- * The Settings window's one setting (Hide system bars), through the real app on the phone layout:
- * the toggle, the space it gives the room, and the file beside the autosave that carries it to the
- * next launch.
+ * The phone's Settings through the real app on the phone layout: Hide system bars (the toggle, the
+ * space it gives the room) and Invert look and pan (the toggle, the 3D view's fingers), and the
+ * file beside the autosave that carries both to the next launch.
  *
  * <p>Launched per test, like {@code AutosaveAppTest}, because the file has to be in place before
  * the app starts for the startup case to mean anything. The bars themselves are the phone's, so
@@ -140,6 +140,36 @@ class SettingsAppTest extends ApplicationTest {
         assertTrue(app.settings().hideSystemBars);
         assertTrue(app.currentInsets().areNone(), "no space is kept for bars that are hidden");
         assertEquals("On", app.menuWindow().hideSystemBarsToggle().getText());
+    }
+
+    @Test
+    @DisplayName("Invert look and pan starts on and reaches the 3D view, and switching it off is saved")
+    void invertLookAndPan() throws IOException {
+        App app = launchApp();
+        assertTrue(app.settings().invertLookAndPan, "on with no settings file");
+        assertTrue(app.view3d().controls().gesture().isInverted(), "and the 3D view's fingers know it");
+
+        openSettings(app);
+        assertEquals("On", app.menuWindow().invertLookAndPanToggle().getText());
+        clickOn(app.menuWindow().invertLookAndPanToggle());
+        WaitForAsyncUtils.waitForFxEvents();
+
+        assertFalse(app.settings().invertLookAndPan);
+        assertFalse(app.view3d().controls().gesture().isInverted(), "the fingers steer the original's way");
+        assertEquals("Off", app.menuWindow().invertLookAndPanToggle().getText());
+        assertTrue(Files.readString(settingsFile()).contains("invertLookAndPan=false"),
+                "and the file beside the autosave says so");
+    }
+
+    @Test
+    @DisplayName("a launch whose settings file says off starts with the fingers uninverted")
+    void invertLookAndPanOffIsRemembered() throws IOException {
+        Files.writeString(settingsFile(), "invertLookAndPan=false\n");
+        App app = launchApp();
+
+        assertFalse(app.settings().invertLookAndPan);
+        assertFalse(app.view3d().controls().gesture().isInverted());
+        assertEquals("Off", app.menuWindow().invertLookAndPanToggle().getText());
     }
 
     private static <T> T onFxThread(Callable<T> work) {

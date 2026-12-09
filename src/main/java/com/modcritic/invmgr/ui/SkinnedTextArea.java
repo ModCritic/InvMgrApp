@@ -50,6 +50,7 @@ public class SkinnedTextArea extends TextArea {
         new Scene(stand);
         applyCss();
         stand.getChildren().clear();
+        TouchTextEditing.install(this);
     }
 
     /**

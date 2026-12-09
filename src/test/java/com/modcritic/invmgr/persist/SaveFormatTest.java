@@ -12,6 +12,9 @@ import com.modcritic.invmgr.model.Preset;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Locale;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -217,6 +220,38 @@ class SaveFormatTest {
         assertEquals(24, state.presets.get(0).w_in);
     }
 
+    @Test
+    @DisplayName("a preset's voice keywords are saved with it and read back")
+    void presetKeywordsRoundTrip() {
+        AppState state = SaveFormat.load("{\"presets\":[{\"name\":\"Lg\",\"w_in\":18,\"l_in\":18,\"h_in\":16}]}",
+                FIXED_COLOR).state();
+        state.presets.get(0).keywords.addAll(List.of("large", "big"));
+        String saved = SaveFormat.save(state);
+        assertTrue(saved.contains("\"h_in\": 16,\n      \"voiceKeywords\": [\"large\", \"big\"]\n    }"), saved);
+        assertEquals(List.of("large", "big"), SaveFormat.load(saved, FIXED_COLOR).state().presets.get(0).keywords);
+    }
+
+    @Test
+    @DisplayName("a preset without keywords saves exactly as the original writes it")
+    void presetWithoutKeywordsHasNoKey() {
+        AppState state = SaveFormat.load("{\"presets\":[{\"name\":\"Lg\",\"w_in\":18,\"l_in\":18,\"h_in\":16}]}",
+                FIXED_COLOR).state();
+        String saved = SaveFormat.save(state);
+        assertFalse(saved.contains("voiceKeywords"), saved);
+        assertTrue(saved.contains("\"h_in\": 16\n    }"), saved);
+    }
+
+    @Test
+    @DisplayName("unusable voice keywords read as none, and bad entries are dropped one by one")
+    void unusablePresetKeywords() {
+        AppState state = SaveFormat.load("{\"presets\":["
+                + "{\"name\":\"A\",\"voiceKeywords\":\"large\"},"
+                + "{\"name\":\"B\",\"voiceKeywords\":[\"big\", 7, \"\", \"Big\", \"huge\"]}]}",
+                FIXED_COLOR).state();
+        assertEquals(List.of(), state.presets.get(0).keywords, "text where a list belongs");
+        assertEquals(List.of("big", "huge"), state.presets.get(1).keywords);
+    }
+
     // ---------------------------------------------------------- refusals
 
     @Test
@@ -350,6 +385,100 @@ class SaveFormatTest {
         assertTrue(reloaded.isSuccess(), () -> "our own output must load: " + reloaded.error());
         assertEquals(saved, SaveFormat.save(reloaded.state()));
         assertTrue(saved.contains("\"items\": []"), "an empty item list writes as []");
+    }
+
+    @Test
+    @DisplayName("how conformable items are is saved with the room and loads back")
+    void conformableRoundTrips() {
+        AppState state = new AppState();
+        state.conformTolerance_in = 0.25;
+        state.conformIdFilter = "Soft";
+
+        String saved = SaveFormat.save(state);
+        AppState loaded = SaveFormat.load(saved, FIXED_COLOR).state();
+
+        assertTrue(saved.contains("  \"conformTolerance_in\": 0.25,\n"), saved);
+        assertTrue(saved.contains("  \"conformIdFilter\": \"Soft\",\n"), saved);
+        assertEquals(0.25, loaded.conformTolerance_in);
+        assertEquals("Soft", loaded.conformIdFilter);
+        assertEquals(saved, SaveFormat.save(loaded));
+    }
+
+    @Test
+    @DisplayName("a room that never sets them saves without either key, byte for byte as before")
+    void conformableKeysOnlyWhenSet() {
+        String saved = SaveFormat.save(new AppState());
+        assertFalse(saved.contains("conform"), saved);
+
+        AppState onlyTheFilter = new AppState();
+        onlyTheFilter.conformIdFilter = "bag";
+        String filterOnly = SaveFormat.save(onlyTheFilter);
+        assertFalse(filterOnly.contains("conformTolerance_in"), "the tolerance is still Not");
+        assertTrue(filterOnly.contains("\"conformIdFilter\": \"bag\""), filterOnly);
+    }
+
+    @Test
+    @DisplayName("a tolerance Settings never offers, or an ID that is not text, loads as the default")
+    void conformableBadValuesBecomeDefaults() {
+        for (String value : new String[] {"0.3", "-0.25", "2", "\"lots\"", "true", "null"}) {
+            AppState state = SaveFormat.load("{\"conformTolerance_in\": " + value
+                    + ", \"conformIdFilter\": " + value + "}", FIXED_COLOR).state();
+            assertEquals(0, state.conformTolerance_in, "tolerance " + value);
+            assertEquals(value.startsWith("\"") ? "lots" : "", state.conformIdFilter, "ID " + value);
+        }
+        for (String value : new String[] {"0.125", "0.25", "0.5"}) {
+            AppState state = SaveFormat.load("{\"conformTolerance_in\": " + value + "}", FIXED_COLOR)
+                    .state();
+            assertEquals(Double.parseDouble(value), state.conformTolerance_in, value);
+        }
+        String long70 = "x".repeat(70);
+        AppState cut = SaveFormat.load("{\"conformIdFilter\": \"" + long70 + "\"}", FIXED_COLOR).state();
+        assertEquals(60, cut.conformIdFilter.length(), "cut to an ID's length");
+    }
+
+    // ------------------------------------------------------------ the name Save suggests
+
+    @Test
+    @DisplayName("Save suggests the date and the minute, and drops the seconds")
+    void theSuggestedNameIsTheDateAndTheMinute() {
+        assertEquals("room_inventory 2026-11-21 16-07.json",
+                SaveFormat.suggestedFileName(LocalDateTime.of(2026, 11, 21, 16, 7, 42)));
+    }
+
+    @Test
+    @DisplayName("every field of the suggested name is two digits, on a 24-hour clock")
+    void theSuggestedNamePadsEveryFieldOnATwentyFourHourClock() {
+        // Single-digit month, day, hour and minute, then both ends of the day: a 12-hour clock
+        // would write midnight as 12 and 23:59 as 11.
+        assertEquals("room_inventory 2027-01-05 09-03.json",
+                SaveFormat.suggestedFileName(LocalDateTime.of(2027, 1, 5, 9, 3)));
+        assertEquals("room_inventory 2027-01-05 00-00.json",
+                SaveFormat.suggestedFileName(LocalDateTime.of(2027, 1, 5, 0, 0)));
+        assertEquals("room_inventory 2027-01-05 23-59.json",
+                SaveFormat.suggestedFileName(LocalDateTime.of(2027, 1, 5, 23, 59, 59)));
+    }
+
+    @Test
+    @DisplayName("the suggested name holds no character Windows or a memory card refuses")
+    void theSuggestedNameHoldsNoRefusedCharacter() {
+        String name = SaveFormat.suggestedFileName(LocalDateTime.of(2026, 12, 31, 23, 59));
+        for (char refused : "\\/:*?\"<>|".toCharArray()) {
+            assertTrue(name.indexOf(refused) < 0, () -> name + " holds " + refused);
+        }
+        assertTrue(name.endsWith(".json"), "and it still ends in .json, which Load looks for");
+    }
+
+    @Test
+    @DisplayName("the suggested name uses the digits 0 to 9 on a device set to Arabic")
+    void theSuggestedNameUsesPlainDigitsInAnyLanguage() {
+        Locale before = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-SA-u-nu-arab"));
+            assertEquals("room_inventory 2026-11-21 16-07.json",
+                    SaveFormat.suggestedFileName(LocalDateTime.of(2026, 11, 21, 16, 7)));
+        } finally {
+            Locale.setDefault(before);
+        }
     }
 
     private static String fileWithItems(int count) {

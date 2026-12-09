@@ -3,7 +3,7 @@
 
     python3 linux_round.py <folder with the four downloads> [vm ...]
 
-For each VM (debian-testing, ubuntu-26.04 and fedora-45 unless some are named), in turn: start
+For each VM (debian-testing, ubuntu-26.04, fedora-45 and arch-linux unless some are named), in turn: start
 it, log in, and run feature_test.py on the .tar.gz, on the AppImage, and on that distribution's own
 package launched from the app menu; then remove the package and check that its menu entry and its
 folder are gone, and shut the VM down before the next one starts. Each run's screenshots and logs
@@ -23,15 +23,20 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import vmdaemon
 import vmguest
 
 TOOLS = Path(__file__).resolve().parent
 SHARE = Path(vmguest.SHARE)
 VMCTL = TOOLS / "vmctl.py"
 PASSWORD_FILE = Path(os.environ.get("VM_PASSWORD_FILE", Path.home() / ".config/invmgr/vm-password"))
-VMS = {"debian-testing": "deb", "ubuntu-26.04": "deb", "fedora-45": "rpm"}
-INSTALL = {"deb": "apt-get install -y {}", "rpm": "dnf install -y --disablerepo='*' {}"}
-REMOVE = {"deb": "apt-get remove -y invmgr", "rpm": "dnf remove -y --disablerepo='*' invmgr"}
+VMS = {"debian-testing": "deb", "ubuntu-26.04": "deb", "fedora-45": "rpm", "arch-linux": "pkg.tar.zst"}
+# Each package manager installs the file with no network: the VMs have none, and the packages' few
+# dependencies are already there with the desktop.
+INSTALL = {"deb": "apt-get install -y {}", "rpm": "dnf install -y --disablerepo='*' {}",
+           "pkg.tar.zst": "pacman -U --noconfirm {}"}
+REMOVE = {"deb": "apt-get remove -y invmgr", "rpm": "dnf remove -y --disablerepo='*' invmgr",
+          "pkg.tar.zst": "pacman -R --noconfirm invmgr"}
 # The package's install script puts the menu entry in the first folder of $XDG_DATA_DIRS, which
 # is /usr/local/share on Fedora, whose package manager runs scripts without that variable.
 ENTRIES = "/usr/share/applications/*invmgr* /usr/local/share/applications/*invmgr*"
@@ -39,6 +44,7 @@ GUEST_HOME = "/home/tester"
 
 
 def virsh(*args):
+    vmdaemon.ensure()
     return subprocess.run(["virsh", "-c", "qemu:///session", *args],
                           check=True, capture_output=True, text=True).stdout.strip()
 
@@ -142,7 +148,7 @@ def main():
     staged = SHARE / "downloads" / round_dir.name
     staged.mkdir(parents=True)
     for f in sorted(downloads.iterdir()):
-        if f.suffix in (".gz", ".AppImage", ".deb", ".rpm"):
+        if f.suffix in (".gz", ".AppImage", ".deb", ".rpm", ".zst"):
             shutil.copy2(f, staged)
     round_dir.mkdir(parents=True)
     rows = [run_vm(vm, VMS[vm], staged, round_dir) for vm in vms]

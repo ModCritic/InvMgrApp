@@ -1,11 +1,13 @@
 package com.modcritic.invmgr.engine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.modcritic.invmgr.model.AppState;
 import com.modcritic.invmgr.model.Item;
 import com.modcritic.invmgr.model.Room;
+import com.modcritic.invmgr.model.Units;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -200,6 +202,89 @@ class CollisionTest {
         assertEquals(250, Collision.slideAxis(250, 250, 96, 0, 96,
                 java.util.List.of(new Rect(0, 0, 5000, 5000)), Collision.Axis.X),
                 "even buried in obstacles, not moving cannot fail");
+    }
+
+    // ------------------------------------------------- where a stopped push lands
+
+    @Test
+    @DisplayName("a push from each side stops exactly at an edge that falls between pixels")
+    void aStoppedPushLandsExactlyAtTheEdge() {
+        // 61 cm is 192.126 px, so every edge of the wall falls between two pixels.
+        double cm61 = Units.cmDimensionInputToInches(61);
+        double cm46 = Units.cmDimensionInputToInches(46);
+        double[][] pushes = {{-400, 0}, {400, 0}, {0, -400}, {0, 400}};
+        for (double[] push : pushes) {
+            AppState state = roomOf(30, 30);
+            state.layerCollision = true;
+            Item wall = box("wall", 1, cm61, cm61, 1000, 1000);
+            Rect w = Rect.of(wall);
+            Item mover = box("mover", 2, cm46, cm46, 0, 0);
+            double size = Units.inchesToPx(cm46);
+            // Start clear of the wall on the side the push comes from, lined up across it.
+            mover.x_px = push[0] > 0 ? 700 : push[0] < 0 ? 1400 : 1020;
+            mover.y_px = push[1] > 0 ? 700 : push[1] < 0 ? 1400 : 1020;
+            state.items.add(wall);
+            state.items.add(mover);
+
+            Collision.Point p = Collision.clampItem(state, mover, mover.x_px + push[0],
+                    mover.y_px + push[1]);
+
+            double gap = push[0] > 0 ? w.x() - (p.x() + size)
+                    : push[0] < 0 ? p.x() - w.x2()
+                    : push[1] > 0 ? w.y() - (p.y() + size) : p.y() - w.y2();
+            String which = "push " + push[0] + ", " + push[1] + ": gap " + gap + " px";
+            assertTrue(gap >= 0, "never inside the wall; " + which);
+            assertTrue(gap < 1e-9, "against it, not short of it; " + which);
+        }
+    }
+
+    @Test
+    @DisplayName("a push stops outside the edge even where taking its size away and adding it back overshoots")
+    void aStoppedPushNeverOvershootsTheEdge() {
+        // Found by search: 608.4 - 96.377952 + 96.377952 comes out as 608.4000000000001 in the
+        // computer's decimals, one step past the edge, which counts as overlapping.
+        AppState state = roomOf(30, 30);
+        state.layerCollision = true;
+        Item wall = box("wall", 1, 24, 24, 608.4, 1000);
+        Item mover = box("mover", 2, Units.cmDimensionInputToInches(30.6), 24, 300, 1000);
+        state.items.add(wall);
+        state.items.add(mover);
+
+        Collision.Point p = Collision.clampItem(state, mover, 600, 1000);
+        mover.x_px = p.x();
+
+        assertFalse(Rect.of(mover).overlaps(Rect.of(wall)), "stopped at x=" + p.x());
+        assertEquals(608.4, Rect.of(mover).x2(), 1e-9, "and against the wall");
+    }
+
+    @Test
+    @DisplayName("items in whole eighths of an inch still stop exactly flush")
+    void wholePixelItemsStopFlush() {
+        AppState state = roomOf(30, 30);
+        state.layerCollision = true;
+        Item wall = box("wall", 1, 24, 24, 1000, 1000);
+        Item mover = box("mover", 2, 18.125, 18.125, 600, 1020);
+        state.items.add(wall);
+        state.items.add(mover);
+
+        Collision.Point p = Collision.clampItem(state, mover, 900, 1020);
+
+        assertEquals(1000 - 145, p.x(), "edge to edge, nothing left between them");
+    }
+
+    @Test
+    @DisplayName("a move with nothing in the way still lands on whole pixels")
+    void aFreeMoveLandsOnWholePixels() {
+        AppState state = roomOf(30, 30);
+        state.layerCollision = true;
+        Item mover = box("mover", 1, Units.cmDimensionInputToInches(46),
+                Units.cmDimensionInputToInches(46), 100, 100);
+        state.items.add(mover);
+
+        Collision.Point p = Collision.clampItem(state, mover, 300.4, 250.6);
+
+        assertEquals(300, p.x());
+        assertEquals(251, p.y());
     }
 
     // ------------------------------------------------------------------ helpers

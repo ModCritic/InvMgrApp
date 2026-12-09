@@ -252,6 +252,9 @@ class ThreeDControlsTest extends ApplicationTest {
     @DisplayName("dragging right turns the camera right, by the drag path's own sensitivity")
     void draggingLooksAround() {
         openThreeD();
+        // The touch setting is on, as it is in every app that has no settings file, and the mouse
+        // must turn the same way regardless: only a finger is ever inverted.
+        assertTrue(app.view3d().controls().gesture().isInverted());
         double before = app.view3d().camera().yaw;
 
         dragBy(200, 0);
@@ -277,6 +280,7 @@ class ThreeDControlsTest extends ApplicationTest {
     @DisplayName("dragging down looks down, and dragging up looks up")
     void theDragLookIsInvertedTheRightWay() {
         openThreeD();
+        assertTrue(app.view3d().controls().gesture().isInverted(), "with the touch setting on");
 
         dragBy(0, 200);
         assertTrue(app.view3d().camera().pitch < -0.1,

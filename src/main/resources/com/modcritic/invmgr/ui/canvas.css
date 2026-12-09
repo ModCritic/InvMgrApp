@@ -128,3 +128,53 @@
 .button > .text {
     -fx-font-smoothing-type: gray;
 }
+
+/*
+ * The microphone dropdown in a desktop's Settings, for Voice Command. No reference exists: the
+ * original had no Settings. Built from the dialog input's tokens (#1a1a1a box, 1px #555 border,
+ * #ddd text) and squared like every other control, with the list the item list's way (#2a2a2a
+ * hover, #2e3e4e and #fff for the chosen line).
+ */
+.voice-input {
+    -fx-background-color: #555, #1a1a1a;
+    -fx-background-insets: 0, 1;
+    -fx-background-radius: 0;
+    -fx-padding: 0;
+}
+
+.voice-input > .list-cell {
+    -fx-text-fill: #ddd;
+    -fx-background-color: transparent;
+    -fx-padding: 0 6 0 7;
+}
+
+.voice-input > .arrow-button {
+    -fx-background-color: transparent;
+    -fx-padding: 0 9 0 6;
+}
+
+.voice-input > .arrow-button > .arrow {
+    -fx-background-color: #ccc;
+}
+
+.voice-input .list-view {
+    -fx-background-color: #555, #1a1a1a;
+    -fx-background-insets: 0, 1;
+    -fx-background-radius: 0;
+    -fx-padding: 1;
+}
+
+.voice-input .list-view .list-cell {
+    -fx-text-fill: #ddd;
+    -fx-background-color: #1a1a1a;
+    -fx-padding: 4 6 4 6;
+}
+
+.voice-input .list-view .list-cell:hover {
+    -fx-background-color: #2a2a2a;
+}
+
+.voice-input .list-view .list-cell:filled:selected {
+    -fx-background-color: #2e3e4e;
+    -fx-text-fill: #fff;
+}

@@ -12,7 +12,6 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.input.KeyCode;
-import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import javafx.scene.text.Font;
 
@@ -62,6 +61,10 @@ public final class AddItemDialog extends ModalDialog {
 
     private AddHandler onAdd = (w, l, h, name, id) -> { };
 
+    /** Above the title while Voice Command is listening; hidden, and taking no room, otherwise. */
+    private final ListeningBars listeningBars = new ListeningBars();
+    private Runnable onClosed = () -> { };
+
     public AddItemDialog(Overlays host, AppState state) {
         super(host);
         this.state = state;
@@ -71,7 +74,9 @@ public final class AddItemDialog extends ModalDialog {
         lengthField.setValue(Item.DEFAULT_DIMENSION_IN);
         heightField.setValue(Item.DEFAULT_DIMENSION_IN);
 
+        VBox.setMargin(listeningBars, new Insets(0, 0, Tokens.DIALOG_TITLE_MARGIN_BOTTOM, 0));
         content().getChildren().addAll(
+                listeningBars,
                 titleRow(),
                 Dialogs.topAlignedRow(Dialogs.fieldLabel("Name:"), nameField),
                 Dialogs.row(widthLabel, widthField),
@@ -119,8 +124,18 @@ public final class AddItemDialog extends ModalDialog {
         presets.setOnDefine(handler);
     }
 
+    /** Passed straight through to the preset row: which filled slot wants changing. */
+    public void setOnEditPreset(java.util.function.BiConsumer<Integer, com.modcritic.invmgr.model.Preset> handler) {
+        presets.setOnEdit(handler);
+    }
+
     public void setOnStatus(java.util.function.Consumer<String> handler) {
         presets.setOnStatus(handler);
+    }
+
+    /** Told every time the dialog closes, however it closed: Confirm, Cancel or Escape. */
+    public void setOnClosed(Runnable handler) {
+        this.onClosed = handler == null ? () -> { } : handler;
     }
 
     public void setState(AppState state) {
@@ -174,23 +189,7 @@ public final class AddItemDialog extends ModalDialog {
         presetsLabel.setFont(Font.font(Tokens.FONT_FAMILY, TouchType.dialogTitleFont()));
         presetsLabel.setStyle("-fx-text-fill: " + Tokens.hex(Tokens.TEXT_PRESET_LABEL) + ";");
 
-        HBox strip = new HBox(Tokens.DIALOG_TITLE_GAP, heading, presetsLabel, presets);
-        strip.setAlignment(Pos.CENTER_LEFT);
-
-        ScrollPane scroller = new ScrollPane(strip);
-        scroller.setFitToHeight(true);
-        scroller.setVbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-        scroller.setHbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
-        scroller.setMinViewportHeight(Tokens.PRESET_SIZE);
-        // On a phone the strip stops at its ends, rather than stretching past them and springing
-        // back (the user, 2026-09-26; see ScrollEnds).
-        ScrollEnds.install(scroller);
-        // And it carries on after a flick, sideways, the way the item list does up and down (the
-        // user, 2026-10-31); see ListCoast for why a scroll pane on a phone needs one of its own.
-        ListCoast.installSideways(scroller);
-        scroller.setStyle("-fx-background: transparent; -fx-background-color: transparent;"
-                + "-fx-padding: 0;");
-        strip.setStyle("-fx-background-color: transparent;");
+        ScrollPane scroller = presets.inStrip(heading, presetsLabel);
 
         // The underline and the space beneath it belong to the row as a whole, so they go on a
         // wrapper rather than on the scroller; a border on the scroller would scroll with it.
@@ -206,6 +205,7 @@ public final class AddItemDialog extends ModalDialog {
     /** Opens the dialog, clearing the name and nothing else. */
     @Override
     public void show() {
+        presets.rebuild();
         nameField.clear();
         nameField.resizeToFit();
         refreshUnitLabels();
@@ -215,9 +215,59 @@ public final class AddItemDialog extends ModalDialog {
 
     @Override
     protected void onShown() {
+        // Not the Name box while listening: on a phone it raises the keyboard over half the screen,
+        // and the person is talking, not typing. The focus still has to be somewhere in the dialog,
+        // because the dialog catches Escape, which is what the phone's Back key sends, on its way
+        // to whatever has the focus; left in the room behind, Back did nothing and the microphone
+        // ran on to its limit (found on the phone 2026-11-10). The listening lines take it: they
+        // are in the dialog and are not a text box, so no keyboard comes up.
+        if (listeningBars.isListening()) {
+            Platform.runLater(listeningBars::requestFocus);
+            return;
+        }
         // Deferred: a control cannot take focus until it is actually part of a shown window,
         // and asking any earlier silently does nothing.
         Platform.runLater(nameField::requestFocus);
+    }
+
+    /** Opens the dialog for Voice Command: the same as {@link #show()}, with the bars moving. */
+    public void showListening() {
+        listeningBars.setListening(true);
+        show();
+    }
+
+    /** The bars stop; the dialog stays open for the person to check it and press Confirm. */
+    public void endListening() {
+        listeningBars.setListening(false);
+    }
+
+    /** Fills the boxes from what Voice Command read, numbers in the units on screen. */
+    public void fillFromVoice(String name, double width, double length, double height, String id) {
+        nameField.setText(name);
+        nameField.resizeToFit();
+        widthField.setValue(width);
+        lengthField.setValue(length);
+        heightField.setValue(height);
+        idField.setText(id);
+    }
+
+    /**
+     * Puts everything that was heard in the Name box, for a sentence that ended without a name and
+     * three numbers, so the words are there to fix rather than lost.
+     */
+    public void fillNameFromVoice(String heard) {
+        nameField.setText(heard);
+        nameField.resizeToFit();
+    }
+
+    @Override
+    public void hide() {
+        boolean wasShowing = isShowing();
+        super.hide();
+        if (wasShowing) {
+            listeningBars.setListening(false);
+            onClosed.run();
+        }
     }
 
     private void applyPreset(Preset preset) {
@@ -246,6 +296,10 @@ public final class AddItemDialog extends ModalDialog {
     }
 
     // ------------------------------------------------------------- for tests
+
+    public ListeningBars listeningBars() {
+        return listeningBars;
+    }
 
     public NameField nameField() {
         return nameField;

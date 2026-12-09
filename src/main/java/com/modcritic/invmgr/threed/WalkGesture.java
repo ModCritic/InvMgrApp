@@ -10,7 +10,8 @@ import com.modcritic.invmgr.model.Room;
  * have.
  *
  * <ul>
- *   <li><b>One finger</b> looks around: swipe direction is look direction.
+ *   <li><b>One finger</b> looks around. Which way depends on {@link #setInverted}: by default here
+ *       the view turns the way the finger goes, and inverted the finger pulls the room along.
  *   <li><b>Two fingers</b> either slide the camera about, tracked by the point midway between them,
  *       <b>or</b> spread and squeeze to move you forward and back, one or the other, decided by
  *       whichever the hand does first and held until a finger lifts. See below.
@@ -56,6 +57,17 @@ import com.modcritic.invmgr.model.Room;
  * is the same shape as the item list's direction lock and as {@code ui.TouchGesture}'s rule that
  * crossing the drag threshold is permanent. <b>It replaces the first pinch design</b>, which
  * promised the two would compose.
+ *
+ * <h2>Inverted: the room follows the finger</h2>
+ *
+ * <p>Left alone, this does what the original does, and the camera follows the finger: drag left
+ * and you turn left, so the room on the glass slides right, against the finger; slide two fingers
+ * left and the camera slides left, and the room again moves against them. {@link #setInverted}
+ * flips both, on both axes, so the room moves with the finger as if it were being pulled: drag
+ * left and you turn right, drag down and you look up, slide two fingers down and the camera
+ * rises. The user asked for that on 2026-11-21 and made it the app's default; the app sets it from
+ * its saved setting. <b>The pinch is not inverted</b>, on the user's word: spreading still moves you
+ * forward.
  *
  * <p>Nothing is thrown away by waiting. The movement up to the decision is applied in full the moment
  * it is made (see {@link #moved}), so the threshold delays the commitment without costing the hand
@@ -152,6 +164,9 @@ public final class WalkGesture {
 
     private Job job = Job.UNDECIDED;
 
+    /** Whether a drag pulls the room along rather than steering the camera. See the class note. */
+    private boolean inverted;
+
     /**
      * Where the fingers were last time: the finger itself while looking, the midpoint while there
      * are two of them.
@@ -242,7 +257,7 @@ public final class WalkGesture {
             double dy = xy[1] - lastY;
             lastX = xy[0];
             lastY = xy[1];
-            Walk.look(cam, dx, dy, LOOK_SENS_RAD_PER_PX);
+            Walk.look(cam, steer() * dx, steer() * dy, LOOK_SENS_RAD_PER_PX);
 
             // Far enough from where it went down and this was never a tap. Measured from the START,
             // not from the last position: a finger that creeps twenty pixels a pixel at a time has
@@ -283,10 +298,12 @@ public final class WalkGesture {
             lastSeparation = separation;
 
             if (job == Job.SLIDE) {
-                // Dragging DOWN the screen lowers the camera, so the vertical is inverted: the
-                // original's `cam3d.y += -dy * TOUCH_PAN_SENS_3D`, and the same convention as the
-                // room moving with your fingers rather than against them.
-                Walk.pan(cam, dx * PAN_SENS_FT_PER_PX, -dy * PAN_SENS_FT_PER_PX, room);
+                // Screen y counts downward and the camera's counts up, so dragging DOWN the screen
+                // lowers the camera only by negating dy: the original's
+                // `cam3d.y += -dy * TOUCH_PAN_SENS_3D`. The camera then follows the fingers and the
+                // room moves against them, unless the gesture is inverted.
+                Walk.pan(cam, steer() * dx * PAN_SENS_FT_PER_PX,
+                        -steer() * dy * PAN_SENS_FT_PER_PX, room);
             } else {
                 Walk.dolly(cam, spread * PINCH_SENS_FT_PER_PX, room);
             }
@@ -344,6 +361,27 @@ public final class WalkGesture {
         job = Job.UNDECIDED;
         tapPending = false;
         lastSeparation = 0;
+    }
+
+    /**
+     * Sets whether a drag pulls the room along with the finger (true) or turns and slides the
+     * camera the way the finger goes (false, the original's way and this class's own starting
+     * value). Covers one-finger looking and two-finger sliding; the pinch is the same either way.
+     * Takes effect on the next movement, so it can change in the middle of a gesture without a
+     * jump: nothing already applied is undone.
+     */
+    public void setInverted(boolean inverted) {
+        this.inverted = inverted;
+    }
+
+    /** Whether a drag pulls the room along. See {@link #setInverted}. */
+    public boolean isInverted() {
+        return inverted;
+    }
+
+    /** What a finger's movement is multiplied by before it reaches the camera: 1, or -1 inverted. */
+    private double steer() {
+        return inverted ? -1 : 1;
     }
 
     /** What the fingers are doing. Exposed so a test can ask without watching the camera. */

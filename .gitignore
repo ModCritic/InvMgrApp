@@ -48,3 +48,17 @@ scan.json
 # Performance runs from tools/perf. Kept out of target/ so `mvn clean` cannot delete a baseline,
 # and out of git because they are measurements of one machine on one day.
 perf-runs/
+
+# Built by tools/android/build-moonshine.sh from Moonshine's source and the patch in
+# tools/moonshine; the Android build packages every .so here into the APK. The second folder holds
+# what libmoonshine.so was linked from, for the license check.
+/src/android/jniLibs/
+/src/android/voice-links/
+
+# Fetched by tools/android/fetch-voice-model.sh; the Android build stores it uncompressed in the APK.
+/src/android/assets/
+
+# Built by tools/desktop/build-voice.sh from Moonshine's source and desktop-native/; the desktop-jar
+# build puts it in the jar.
+/src/desktop/voice/
+/src/desktop/voice-links/

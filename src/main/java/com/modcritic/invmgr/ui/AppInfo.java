@@ -131,17 +131,28 @@ public final class AppInfo {
     }
 
     /**
-     * The privacy policy, a paragraph to a string, in the user's approved wording (2026-09-24).
+     * The privacy policy, a paragraph to a string, in the user's approved wording (2026-09-24, and
+     * the Voice Command paragraph 2026-11-20).
      *
-     * <p><b>One sentence differs by platform</b>, and on purpose. On a phone, uninstalling the
+     * <p><b>Three sentences differ by platform</b>, and on purpose. On a phone, uninstalling the
      * app deletes everything it stored, because Android deletes an app's private folder with it.
      * On a desktop that is not true: the autosave stays in the folder {@code persist/AppDataDir}
      * picks after the app is deleted, so the desktop names that folder instead. The user chose
-     * that wording on 2026-09-24.
+     * that wording on 2026-09-24. A phone asks for the microphone when Voice Command is switched
+     * on, where a desktop asks for nothing, and Voice Command starts listening on a triple tap on
+     * a phone and from the microphone button on a desktop.
+     *
+     * <p>The Voice Command paragraph's "45 seconds" is {@link VoiceCommandSession#LONGEST_MS},
+     * written out rather than computed so that changing the limit fails a test instead of quietly
+     * rewording a policy the user approved; and "is not saved" is the same promise the Settings
+     * note makes (see {@link MenuWindow#VOICE_NOTE}): the sound is kept in memory only until the
+     * recognizer has it. Change either in the code and this paragraph, and the policy page, have
+     * to change with it.
      *
      * <p>Google's User Data policy asks for a policy that is labeled as one, names the developer,
-     * gives a contact point, and says how data is kept and deleted. The third paragraph is the
-     * first two of those; the second is the last.
+     * gives a contact point, and says how data is kept and deleted. The last paragraph is the
+     * first two of those; the rooms paragraph is the last. A phone's policy has one paragraph more
+     * than a desktop's, {@link #PLAY_AGE_SIGNAL_POLICY}, after Voice Command's.
      *
      * @param phone      whether this is the phone build
      * @param dataFolder where the autosave lives on this computer; ignored on a phone
@@ -151,19 +162,51 @@ public final class AppInfo {
                 ? "Uninstalling the app deletes everything it stored."
                 : "Deleting the app leaves its saved room in " + dataFolder
                         + "; delete the folder to remove it.";
-        return List.of(
+        String permissions = phone
+                ? "The only permission it asks for is the microphone, and only when you switch on"
+                        + " Voice Command."
+                : "It asks for no permissions.";
+        String listens = phone
+                ? "after you tap an empty part of the room three times"
+                : "after you press the microphone button beside Menu";
+        List<String> policy = new java.util.ArrayList<>(List.of(
                 "InvMgr collects nothing. It makes no network connections, shows no ads, and has"
-                        + " no analytics or tracking. It asks for no permissions.",
-                "Your rooms are kept on this device. They leave it only when you save or export a"
-                        + " file and move it off this device yourself. " + stays,
-                FEEDBACK_POLICY,
-                "Developer: Asteroid. Contact: contact@asterkazika.com.");
+                        + " no analytics or tracking. " + permissions,
+                "Voice Command is off until you switch it on in Settings. When it is on, InvMgr"
+                        + " listens only " + listens + ", and stops once you have said an item and"
+                        + " paused, when you close Add Item, or after 45 seconds. The audio recorded is"
+                        + " turned into words on this device, only used within this app, goes"
+                        + " nowhere else, and is not saved."));
+        if (phone) {
+            policy.add(PLAY_AGE_SIGNAL_POLICY);
+        }
+        policy.add("Your rooms are kept on this device. They leave it only when you save or export a"
+                + " file and move it off this device yourself. " + stays);
+        policy.add(FEEDBACK_POLICY);
+        policy.add("Developer: Asteroid. Contact: contact@asterkazika.com.");
+        return List.copyOf(policy);
     }
 
     /**
-     * The Feedback entry's sentence for the privacy policy. ⚠ A DRAFT until the user approves it:
-     * the policy is theirs, and the other paragraphs are their approved wording. It is true
-     * because Feedback hands the message to another app and never sends anything itself.
+     * The phone's sentence about the age signal, chosen by the user on 2026-12-11 over the first
+     * version of 2026-11-22, which said the app asks Play once. The copy of the app on Google Play
+     * checks with the Play Store app on every launch whether California's or Alabama's law applies,
+     * and only where one does asks for the user's age range, once, and throws the answer away
+     * (PlayAgeSignal, on the Android side); a phone's log showed the check on every launch. It is
+     * true of the copy from GitHub too, which asks nothing, because it says which copy asks; a
+     * desktop never comes from Google Play, so its policy leaves the sentence out. The website's
+     * policy page carries the same sentence.
+     */
+    static final String PLAY_AGE_SIGNAL_POLICY = "The copy from Google Play also checks with the Play"
+            + " Store app on this device, each time it opens, whether a state law requires apps to ask"
+            + " for your age range (California and Alabama, from 2027), and where one does, asks Google"
+            + " Play for it once. InvMgr does not show, keep or use the answer, and nothing leaves your"
+            + " device through InvMgr.";
+
+    /**
+     * The Feedback entry's sentence for the privacy policy, approved by the user with the rest of
+     * the policy and published on the policy page on 2026-09-26. It is true because Feedback hands
+     * the message to another app and never sends anything itself.
      */
     static final String FEEDBACK_POLICY = "Feedback you choose to send leaves through your own mail"
             + " app or your own GitHub account, not through InvMgr.";

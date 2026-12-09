@@ -89,9 +89,23 @@ public final class Layers {
      * @param selected the currently selected item, or {@code null} if nothing is selected
      */
     public static boolean shouldDim(Item item, Item selected) {
+        return dims(item, selected, 0);
+    }
+
+    /**
+     * {@link #shouldDim}, for this room: a conformable neighbor only pressed against the selection
+     * side by side is not over it, so it does not fade (see {@link Conform}). With the room's
+     * tolerance at 0 it is the same rule.
+     */
+    public static boolean shouldDim(AppState state, Item item, Item selected) {
+        return selected != null && dims(item, selected, Conform.givePx(state, item, selected));
+    }
+
+    private static boolean dims(Item item, Item selected, double givePx) {
         if (selected == null || item.planned) {
             return false;
         }
-        return isAbove(item, selected) && Rect.of(item).overlaps(Rect.of(selected));
+        return isAbove(item, selected)
+                && Conform.overlapsBeyond(Rect.of(item), Rect.of(selected), givePx);
     }
 }

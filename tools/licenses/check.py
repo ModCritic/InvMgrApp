@@ -3,7 +3,7 @@
 
     python3 tools/licenses/check.py jar <jar> --classes <compiled classes> [release options]
     python3 tools/licenses/check.py apk <apk> --native-map <map> --linked <so> [release options]
-    python3 tools/licenses/check.py linux <.tar.gz, .AppImage, .deb or .rpm> --classes <compiled classes>
+    python3 tools/licenses/check.py linux <.tar.gz, .AppImage, .deb, .rpm or .pkg.tar.zst> --classes <compiled classes>
     python3 tools/licenses/check.py windows <the setup .exe, with app/ and build.log beside it> --classes <...>
 
 It breaks the file into leaves (inventory.py), proves each leaf's origin against the inputs of
@@ -86,9 +86,11 @@ def art_profile_ok(data):
 
 
 def bundle_config_ok(data):
-    # bundletool's version, then the file patterns it keeps uncompressed (**.[pP][nN][gG] ...).
+    # bundletool's version, then the file patterns it keeps uncompressed: **.[pP][nN][gG] for the
+    # Android build's own list, **[bB][iI][nN] with no dot for the endings our build.gradle names
+    # in androidResources.noCompress (the speech model's files, read in place from the APK).
     for text in re.findall(rb"[\x20-\x7e]{3,}", data):
-        if not re.fullmatch(rb"\d+\.\d+\.\d+|\*\*\.[\[\]A-Za-z0-9]+", text):
+        if not re.fullmatch(rb"\d+\.\d+\.\d+|\*\*\.?[\[\]A-Za-z0-9]+", text):
             return f"unexpected text {text[:40]!r}"
     return None
 
@@ -97,6 +99,18 @@ def native_pb_ok(data):
     # The bundle's list of native library folders, nothing else.
     for text in re.findall(rb"[\x20-\x7e]{4,}", data):
         if not re.fullmatch(rb"lib/[\w-]+", text):
+            return f"unexpected text {text[:40]!r}"
+    return None
+
+
+def assets_pb_ok(data):
+    # The bundle's list of asset folders, nothing else. Each name comes after a byte holding its
+    # length, which is a printable character for a name of 32 to 126 bytes, so a first character
+    # equal to the length of the rest is that byte and is dropped.
+    for text in re.findall(rb"[\x20-\x7e]{4,}", data):
+        if text[0] == len(text) - 1:
+            text = text[1:]
+        if not re.fullmatch(rb"assets(/[\w-][\w.-]*)+", text):
             return f"unexpected text {text[:40]!r}"
     return None
 
@@ -137,6 +151,32 @@ def deb_version_ok(data):
     return None if data == b"2.0\n" else f"not dpkg's format version: {data[:20]!r}"
 
 
+PKGINFO_KEYS = {"pkgname", "pkgbase", "xdata", "pkgver", "pkgdesc", "url", "builddate", "packager",
+                "size", "arch", "license", "depend"}
+
+
+def pkginfo_ok(data):
+    # .PKGINFO, a pacman package's description: comment lines and "key = value" lines, with only the
+    # keys build-linux.sh writes, so a script or anything else written in cannot pass for one.
+    for line in data.decode("utf-8", "replace").splitlines():
+        if line.startswith("#"):
+            continue
+        key, sep, value = line.partition(" = ")
+        if not sep or key not in PKGINFO_KEYS:
+            return f"not a .PKGINFO line: {line[:60]!r}"
+    return None
+
+
+def mtree_ok(data):
+    # .MTREE, a pacman package's file list: gzip-compressed text in bsdtar's mtree format.
+    import gzip
+    try:
+        text = gzip.decompress(data).decode("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return f"not gzip-compressed text: {e}"
+    return None if text.startswith("#mtree") else f"not an mtree file: {text[:20]!r}"
+
+
 def md5_ok(data):
     return None if len(data) == 16 else f"{len(data)} bytes, not an MD5 digest's 16"
 
@@ -159,8 +199,8 @@ def legal_pointer_ok(data):
 CHECKS = {
     "manifest": manifest_ok, "pom-properties": pom_properties_ok, "properties": properties_ok,
     "textproto": textproto_ok, "pkcs7": pkcs7_ok, "art-profile": art_profile_ok,
-    "bundle-config": bundle_config_ok, "native-pb": native_pb_ok, "d8-json": d8_json_ok,
-    "ini": ini_ok, "jpackage-state": jpackage_state_ok, "deb-version": deb_version_ok, "md5": md5_ok,
+    "bundle-config": bundle_config_ok, "native-pb": native_pb_ok, "assets-pb": assets_pb_ok, "d8-json": d8_json_ok,
+    "ini": ini_ok, "jpackage-state": jpackage_state_ok, "deb-version": deb_version_ok, "md5": md5_ok, "pkginfo": pkginfo_ok, "mtree": mtree_ok,
     "jlink-release": jlink_release_ok, "legal-pointer": legal_pointer_ok,
 }
 
@@ -198,6 +238,7 @@ class Report:
     def __init__(self):
         self.unproven = []     # (where, why)
         self.ambiguous = []    # (where, origin ids)
+        self.ambiguous_leaves = []  # the whole files among those, which are still in the artifact
         self.claimed = {}      # origin id -> [leaf]
         self.counted = {}      # origin id -> {"classes": n, "resources": n, ...} inside composite leaves
         self.class_origin = {}  # dex class (dotted) -> origin id
@@ -236,6 +277,15 @@ def narrow(candidates, name, origins, field):
     return {i for i in candidates
             if (not origins[i].get(field) or any(matches(p, name) for p in origins[i][field]))
             and not any(matches(p, name) for p in origins[i].get("not_" + field, []))}
+
+
+def inner_file(origin_id, path, origins):
+    """Whether a file found at `path` in one of `origin_id`'s inputs belongs to an origin recorded
+    inside it, by that origin's `files`. The app's own classes hold its Licenses page texts, which
+    are copies of other projects' license files and an origin of their own inside the app's: the
+    app's match on such bytes is that inner origin's, wherever else the same bytes turn up."""
+    return any(o.get("inside") == origin_id and any(matches(p, path) for p in o.get("files", []))
+               for o in origins.values())
 
 
 def owner(origin_ids, name, origins, field="files"):
@@ -309,7 +359,11 @@ def attribute(source, ctx, report, prefix=""):
             else:
                 report.unproven.append((leaf.path, "a link to something outside the download"))
             continue
-        candidates = narrow({oid for oid, _, _ in ctx.index.find(leaf.sha256)}, leaf.path, ctx.origins, "files")
+        # A match on a file an inner origin names counts for that inner origin only, so the same
+        # bytes elsewhere in the download (a license text both the app and a bundled tool carry)
+        # do not make the outer origin a second claimant.
+        candidates = narrow({oid for oid, _, path in ctx.index.find(leaf.sha256)
+                             if not inner_file(oid, path, ctx.origins)}, leaf.path, ctx.origins, "files")
         if candidates:
             chosen, tied = owner(candidates, leaf.path, ctx.origins)
             company = pe_company(read_entry(source, inner)) if chosen and leaf.kind == "pe" else None
@@ -322,6 +376,7 @@ def attribute(source, ctx, report, prefix=""):
                 report.claim(chosen, leaf)
             else:
                 report.ambiguous.append((leaf.path, tied))
+                report.ambiguous_leaves.append(leaf)
             continue
         if not prefix and ctx.target in ("apk", "aab") and attribute_android(leaf, source, ctx, report):
             continue
@@ -338,6 +393,11 @@ def attribute(source, ctx, report, prefix=""):
         if leaf.kind == "archive":
             attribute(read_entry(source, inner), ctx, report, prefix=leaf.path + "!")
             continue
+        if leaf.kind in ("elf", "pe"):
+            import voice
+            company = pe_company(read_entry(source, inner)) if leaf.kind == "pe" else None
+            if voice.attribute(leaf, ctx, report, company):
+                continue
         if leaf.kind == "elf" and ctx.target in ("apk", "aab"):
             if attribute_native(leaf, source, ctx, report):
                 continue
@@ -506,6 +566,13 @@ def build_index(origins, target, places):
     return index
 
 
+# The app shows one Licenses page on the desktop and another on the phone, and each build carries
+# only its own. An origin that ships on both names both pages; each entry is checked where its page
+# is the one shown.
+LICENSE_PAGES = {"com/modcritic/invmgr/ui/licenses/desktop.txt": ("jar", "linux", "windows"),
+                 "com/modcritic/invmgr/ui/licenses/android.txt": ("apk", "aab")}
+
+
 def satisfied(spec, shipped, places):
     """Whether one met_by entry holds. Returns (True or False or None, what was looked at);
     None means it could not be checked in this run (a release check needs --release).
@@ -522,6 +589,8 @@ def satisfied(spec, shipped, places):
         if places.get("target") == "repo":
             return "skip", spec    # a path inside a shipped file means nothing for the repository
         path, _, text = spec[len("artifact:"):].partition("~")
+        if places.get("target") not in LICENSE_PAGES.get(path, (places.get("target"),)):
+            return "skip", spec
         found = path if path in shipped else next(
             (p for p in sorted(shipped) if p.endswith(("/" + path, "!" + path))), None)
         if found is None or not text:
@@ -608,8 +677,11 @@ def present(report):
 
 def check_obligations(report, origins, places, artifact=None):
     """Every obligation of every origin found, and of every component found inside one."""
+    # Every file in the artifact, whoever claims it: one claimed by two origins fails the check on
+    # its own account, but it is still there for a notice to be found in.
     shipped = {leaf.path: (lambda p=leaf.path: read_entry(artifact, p))
-               for found in report.claimed.values() for leaf in found}
+               for leaf in [*(leaf for found in report.claimed.values() for leaf in found),
+                            *report.ambiguous_leaves]}
     shipped.update({name: (lambda data=data: data) for name, data in report.embedded.items()})
     lines = []
     for origin_id in sorted(present(report)):
@@ -697,6 +769,10 @@ def main():
     parser.add_argument("--approximate", action="store_true",
                         help="apk: accept a link map from another build of the library, for a release "
                              "made before maps were kept; says so in the output")
+    parser.add_argument("--voice-links", type=Path,
+                        help="the link records the build scripts wrote for the speech libraries built "
+                             "here (default, in --repo: src/desktop/voice-links for jar, linux and windows, "
+                             "src/android/voice-links for apk and aab)")
     parser.add_argument("--release", type=Path, help="the release folder, to check source obligations")
     parser.add_argument("--release-text", type=Path, help="the Release's text, to check credits")
     parser.add_argument("--version", help="the release's version, for {version} in the registry")

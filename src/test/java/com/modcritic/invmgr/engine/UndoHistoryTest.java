@@ -72,7 +72,10 @@ class UndoHistoryTest {
     void restoresRatherThanRecomputes() {
         // The distinction matters: a box parked at an impossible height during Layer Collision
         // must come back to that height, not be dropped to where physics would put it now.
+        // With Layer Collision off the undo ends by settling, so a box cannot stay in the air;
+        // StackingAfterLayerCollisionTest covers that side.
         AppState state = room();
+        state.layerCollision = true;
         Item floating = box("floating", 1, 96, 96);
         floating.baseHeight_in = 47;
         state.items.add(floating);

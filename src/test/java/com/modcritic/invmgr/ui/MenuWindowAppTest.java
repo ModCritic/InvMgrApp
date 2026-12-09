@@ -11,6 +11,7 @@ import com.modcritic.invmgr.model.Item;
 import javafx.geometry.Bounds;
 import javafx.geometry.Point2D;
 import javafx.scene.Node;
+import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.image.WritableImage;
 import javafx.scene.input.KeyCode;
@@ -92,7 +93,12 @@ class MenuWindowAppTest extends ApplicationTest {
         WaitForAsyncUtils.waitForFxEvents();
         assertFalse(app.state().metricMode, "and off again");
         assertEquals("off", noteOf(menu().metricEntry()).getText());
-        assertPixel("back to the resting gray", corner(menu().metricEntry()),
+        // The pointer is still on it, so it shows lifted, as the bar's toggles do when off.
+        assertPixel("off, under the pointer: the hover gray", corner(menu().metricEntry()),
+                Tokens.BUTTON_BG_HOVER);
+        moveTo(menu().pageTitle());
+        WaitForAsyncUtils.waitForFxEvents();
+        assertPixel("back to the resting gray once the pointer leaves", corner(menu().metricEntry()),
                 Tokens.BUTTON_TOGGLE_BG);
     }
 
@@ -230,11 +236,233 @@ class MenuWindowAppTest extends ApplicationTest {
     }
 
     @Test
-    @DisplayName("a desktop's Menu has no Settings: its one option only means anything on a phone")
-    void noSettingsOnADesktop() {
+    @DisplayName("a desktop's Settings holds Voice Command and its microphone, and not the phone's bars")
+    void desktopSettings() {
         open();
-        assertEquals(null, menu().settingsEntry());
-        assertFalse(menu().pageText().contains("Settings"), menu().pageText().toString());
+        interact(() -> menu().setInputDevices(() -> java.util.concurrent.CompletableFuture.completedFuture(
+                java.util.List.of(new DesktopMicrophone.Input("Generic [plughw:1,0]", "HD-Audio Generic"),
+                        new DesktopMicrophone.Input("Microphone (USB Audio Device)", "Microphone (USB Audio Device)")))));
+        java.util.List<String> chosen = new java.util.ArrayList<>();
+        interact(() -> menu().setOnVoiceInput(chosen::add));
+        clickOn(menu().settingsEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+        assertEquals("Settings", menu().pageTitle().getText());
+        java.util.List<String> text = menu().pageText();
+        assertTrue(text.contains("Voice Command"), text.toString());
+        assertTrue(text.contains("Microphone"), text.toString());
+        assertTrue(text.contains(MenuWindow.VOICE_NOTE_DESKTOP), "the desktop's note, naming the button");
+        assertFalse(text.contains("Hide system bars"), "a desktop has no system bars to hide");
+        assertFalse(text.contains(MenuWindow.VOICE_NOTE), "nor the phone's triple tap");
+
+        javafx.scene.control.ComboBox<String> input = menu().voiceInputChoice();
+        assertEquals(java.util.List.of(MenuWindow.SYSTEM_DEFAULT, "Generic [plughw:1,0]",
+                "Microphone (USB Audio Device)"), input.getItems(), "the list holds the names Settings saves");
+        assertEquals(MenuWindow.SYSTEM_DEFAULT, input.getValue(), "nothing chosen yet means the default");
+        assertTrue(chosen.isEmpty(), "filling the list chooses nothing");
+        interact(() -> input.setValue("Generic [plughw:1,0]"));
+        assertEquals("HD-Audio Generic", input.getButtonCell().getText(), "and shows each by its label");
+        interact(() -> input.setValue("Microphone (USB Audio Device)"));
+        interact(() -> input.setValue(MenuWindow.SYSTEM_DEFAULT));
+        assertEquals(java.util.List.of("Generic [plughw:1,0]", "Microphone (USB Audio Device)", ""), chosen,
+                "each choice is saved by its name, and the default saves as blank");
+    }
+
+    @Test
+    @DisplayName("Settings shows how conformable items are, with the ID box grayed out at Not")
+    void conformableRowsShowTheRoom() {
+        open();
+        clickOn(menu().settingsEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+
+        assertEquals(MenuWindow.CONFORM_CHOICES, menu().conformChoice().getItems());
+        assertEquals("Not", menu().conformChoice().getValue());
+        assertTrue(menu().conformIdField().isDisabled(), "nothing to pick while it is Not");
+        assertEquals("~", menu().conformIdField().getPromptText());
+    }
+
+    @Test
+    @DisplayName("a loaded room's conformable values show in Settings")
+    void aLoadedRoomShowsItsValues() {
+        com.modcritic.invmgr.model.AppState loaded = new com.modcritic.invmgr.model.AppState();
+        loaded.conformTolerance_in = 0.25;
+        loaded.conformIdFilter = "bag";
+        interact(() -> menu().setState(loaded));
+        open();
+        clickOn(menu().settingsEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+
+        assertEquals("Within 1/4\"", menu().conformChoice().getValue());
+        assertEquals("bag", menu().conformIdField().getText());
+        assertFalse(menu().conformIdField().isDisabled());
+    }
+
+    @Test
+    @DisplayName("choosing a tolerance, then typing an ID, restacks the room at once")
+    void conformableChangesRestack() {
+        Item a = new Item();
+        Item b = new Item();
+        interact(() -> {
+            app.state().layerCollision = false;
+            app.state().items.clear();
+            for (Item item : new Item[] {a, b}) {
+                item.id = item == a ? "item-id-aaaaaaaa-1111-4111-8111-111111111111"
+                        : "item-id-bbbbbbbb-2222-4222-8222-222222222222";
+                item.serial = item == a ? 1 : 2;
+                item.dragOrder = item.serial;
+                item.w_in = 24;
+                item.l_in = 24;
+                item.h_in = 12;
+                item.y_px = 96;
+                item.name = "";
+                item.customId = item == a ? "BAG-1" : "";
+                item.color = "hsl(0,55%,42%)";
+                app.state().items.add(item);
+            }
+            a.x_px = 96;
+            b.x_px = 96 + 192 - 1;               // one pixel into a
+            com.modcritic.invmgr.engine.Stacking.recomputeAllBaseHeights(app.state());
+            app.canvas().rebuildItems();
+        });
+        assertEquals(12, b.baseHeight_in, "before: b rests on a");
+
+        open();
+        clickOn(menu().settingsEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+        interact(() -> menu().conformChoice().getSelectionModel().select("Within 1/8\""));
+
+        assertEquals(0.125, app.state().conformTolerance_in, "the choice goes into the room");
+        assertFalse(menu().conformIdField().isDisabled());
+        assertEquals(0, b.baseHeight_in, "a press of 1/8 in, so b comes down beside a");
+
+        interact(() -> menu().conformIdField().setText("crate"));
+        assertEquals("crate", app.state().conformIdFilter);
+        assertEquals(12, b.baseHeight_in, "neither ID has crate in it, so b is back on a");
+
+        interact(() -> menu().conformIdField().setText("bag"));
+        assertEquals(0, b.baseHeight_in, "a's ID has it, capitals or not, and one is enough");
+    }
+
+    @Test
+    @DisplayName("a desktop's Settings is 468 tall, and starts with Invert look and pan grayed out until a touch")
+    void desktopInvertLookAndPan() {
+        open();
+        java.util.List<Boolean> pressed = new java.util.ArrayList<>();
+        interact(() -> menu().setOnInvertLookAndPan(pressed::add));
+        clickOn(menu().settingsEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+
+        Bounds panel = menu().panel().getLayoutBounds();
+        assertEquals(Tokens.MENU_WINDOW_SIDE, panel.getWidth(), 0.5, "the same width as the Menu");
+        assertEquals(468, panel.getHeight(), 0.5, "334 x 1.4, rounded");
+
+        java.util.List<String> text = menu().pageText();
+        int invert = text.indexOf("Invert look and pan");
+        assertTrue(invert >= 0 && invert < text.indexOf("Voice Command"),
+                "first, where a phone has its bars: " + text);
+        assertTrue(text.contains(MenuWindow.INVERT_NOTE), text.toString());
+
+        Button toggle = menu().invertLookAndPanToggle();
+        assertTrue(toggle.isDisabled(), "no touch has reached this computer");
+        assertEquals("On", toggle.getText(), "grayed, it still says what the setting is");
+        assertEquals(MenuWindow.NO_TOUCHSCREEN, menu().invertLookAndPanMessage().getText());
+        assertTrue(menu().invertLookAndPanMessage().isVisible());
+        assertEquals(1.0, toggle.getOpacity(), 0.001,
+                "gray, not JavaFX's own 40 percent fade of a disabled control");
+        clickOn(toggle);
+        assertTrue(pressed.isEmpty(), "and pressing it does nothing");
+
+        interact(() -> menu().setTouchscreenFound(true));
+        assertFalse(toggle.isDisabled(), "with a touchscreen it can be used");
+        assertFalse(menu().invertLookAndPanMessage().isVisible(), "and the reason goes away");
+        clickOn(toggle);
+        assertEquals(java.util.List.of(false), pressed, "pressing On asks for off");
+    }
+
+    @Test
+    @DisplayName("a microphone chosen and then unplugged stays chosen in the list")
+    void anUnpluggedMicrophoneStaysChosen() {
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        interact(() -> {
+            menu().setInputDevices(() -> {
+                asked.incrementAndGet();
+                return java.util.concurrent.CompletableFuture.completedFuture(
+                        java.util.List.of(new DesktopMicrophone.Input("Generic [plughw:1,0]", "HD-Audio Generic")));
+            });
+            menu().setVoiceInput("Microphone (USB Audio Device)");
+        });
+        assertEquals(0, asked.get(), "the sound system is not asked until Settings opens");
+        open();
+        clickOn(menu().settingsEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+        assertEquals(1, asked.get(), "and then it is, once");
+        javafx.scene.control.ComboBox<String> input = menu().voiceInputChoice();
+        assertEquals("Microphone (USB Audio Device)", input.getValue());
+        assertTrue(input.getItems().contains("Generic [plughw:1,0]"));
+    }
+
+    @Test
+    @DisplayName("the microphones are looked up without holding the window, and shown when found")
+    void theMicrophonesAreLookedUpInTheBackground() {
+        java.util.List<java.util.concurrent.CompletableFuture<java.util.List<DesktopMicrophone.Input>>> lookups =
+                new java.util.ArrayList<>();
+        interact(() -> menu().setInputDevices(() -> {
+            java.util.concurrent.CompletableFuture<java.util.List<DesktopMicrophone.Input>> lookup =
+                    new java.util.concurrent.CompletableFuture<>();
+            lookups.add(lookup);
+            return lookup;
+        }));
+        open();
+        clickOn(menu().settingsEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+        assertEquals(1, lookups.size(), "Settings asks once");
+        assertEquals(MenuWindow.INPUT_HEADING_LOOKING, menu().voiceInputHeading().getText(),
+                "and says it is looking while the first lookup runs");
+        assertEquals(java.util.List.of(MenuWindow.SYSTEM_DEFAULT), menu().voiceInputChoice().getItems(),
+                "with the default to choose meanwhile");
+        // The window answers while the lookup is still out: Back goes back.
+        clickOn(menu().backButton());
+        WaitForAsyncUtils.waitForFxEvents();
+        assertEquals("Menu", menu().pageTitle().getText());
+
+        lookups.get(0).complete(java.util.List.of(new DesktopMicrophone.Input("Pro [plughw:2,0]", "Pyle USB Microphone Pro")));
+        WaitForAsyncUtils.waitForFxEvents();
+        clickOn(menu().settingsEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+        assertEquals(2, lookups.size(), "opening Settings again asks again, a headset may have come");
+        assertEquals(MenuWindow.INPUT_HEADING, menu().voiceInputHeading().getText(),
+                "and shows the last list at once, without saying it is looking");
+        assertEquals(java.util.List.of(MenuWindow.SYSTEM_DEFAULT, "Pro [plughw:2,0]"),
+                menu().voiceInputChoice().getItems());
+        lookups.get(1).complete(java.util.List.of(new DesktopMicrophone.Input("Pro [plughw:2,0]", "Pyle USB Microphone Pro"),
+                new DesktopMicrophone.Input("Pro_1 [plughw:3,0]", "Razer Kiyo Pro")));
+        WaitForAsyncUtils.waitForFxEvents();
+        assertEquals(java.util.List.of(MenuWindow.SYSTEM_DEFAULT, "Pro [plughw:2,0]", "Pro_1 [plughw:3,0]"),
+                menu().voiceInputChoice().getItems(), "the new list replaces it when it comes");
+    }
+
+    @Test
+    @DisplayName("Metric and Reset Room light up under the pointer like the other entries")
+    void metricAndResetRoomHover() {
+        open();
+        Button metric = menu().metricEntry();
+        moveTo(metric);
+        WaitForAsyncUtils.waitForFxEvents();
+        assertTrue(metric.getStyle().contains(Tokens.hex(Tokens.BUTTON_BG_HOVER)), "Metric off, hovered: " + metric.getStyle());
+        moveTo(menu().resetRoomEntry());
+        WaitForAsyncUtils.waitForFxEvents();
+        assertTrue(metric.getStyle().contains(Tokens.hex(Tokens.BUTTON_TOGGLE_BG)), "and back when the pointer leaves");
+        assertTrue(menu().resetRoomEntry().getStyle().contains(Tokens.hex(Tokens.BUTTON_DANGER_BG_HOVER)),
+                "Reset Room hovered: the original's lighter red");
+        clickOn(metric);
+        WaitForAsyncUtils.waitForFxEvents();
+        assertTrue(metric.getStyle().contains(Tokens.hex(Tokens.TOGGLE_METRIC_BG)),
+                "Metric on keeps its green under the pointer: " + metric.getStyle());
+        assertTrue(menu().resetRoomEntry().getStyle().contains(Tokens.hex(Tokens.BUTTON_DANGER_BG)),
+                "and Reset Room is back to its red");
+        clickOn(metric);
+        WaitForAsyncUtils.waitForFxEvents();
+        assertTrue(metric.getStyle().contains(Tokens.hex(Tokens.BUTTON_BG_HOVER)),
+                "switched off with the pointer still on it, it shows lifted at once: " + metric.getStyle());
     }
 
     // ------------------------------------------------------------ Feedback

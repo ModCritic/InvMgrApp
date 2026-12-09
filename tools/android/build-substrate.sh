@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Builds the patched Gluon Substrate the Android build needs, and installs it into ~/.m2.
 #
-# pom.xml asks for Substrate 0.0.69-invmgr3: Gluon's own 0.0.69 release with the patch in
-# tools/substrate applied, which keeps Gluon's Android host code (GPL-3.0) out of the APK. The
-# patch is GPL-3.0-or-later like Substrate itself; see tools/substrate/README.md.
+# pom.xml asks for Substrate 0.0.69-invmgr5: Gluon's own 0.0.69 release with the three patches in
+# tools/substrate applied, in order. The first keeps Gluon's Android host code (GPL-3.0) out of the
+# APK; the second copies the app's own native libraries, from src/android/jniLibs, into it; the
+# third copies its own assets, from src/android/assets, stored uncompressed. The
+# patches are GPL-3.0-or-later like Substrate itself; see tools/substrate/README.md.
 #
 # usage: tools/android/build-substrate.sh
 # Needs git, a JDK and network access for the clone and for Gradle's own dependencies. Run it once
@@ -18,7 +20,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-PATCH="$HERE/../substrate/0001-leave-gluon-android-host-code-out.patch"
+PATCHES="$HERE/../substrate"
 UPSTREAM="https://github.com/gluonhq/substrate.git"
 TAG="0.0.69"
 # The commit TAG led to on 2026-10-07, read with `git ls-remote`. A tag is only a name, and anyone
@@ -30,7 +32,7 @@ COMMIT="f361a52d10a6fc3ff807cc15600f716c6e40a6bf"
 # copy this machine downloaded on 2026-08-30. Gradle's wrapper refuses a download that differs.
 # It checks only what it downloads: a Gradle 8.13 already in ~/.gradle is used as it is, unchecked.
 GRADLE_SHA256="20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78"
-VERSION="0.0.69-invmgr3"
+VERSION="0.0.69-invmgr5"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -45,7 +47,9 @@ if [ "$got" != "$COMMIT" ]; then
     echo "Nothing was built. Find out why the tag moved before trusting what it leads to." >&2
     exit 1
 fi
-git apply "$PATCH"
+for patch in "$PATCHES"/0*.patch; do
+    git apply "$patch"
+done
 
 # The checksum is for 8.13. A new COMMIT that asks for a different Gradle needs a new checksum,
 # and this is what says so, rather than the wrapper refusing a download with no explanation.

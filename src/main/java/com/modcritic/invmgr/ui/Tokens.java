@@ -103,6 +103,13 @@ public final class Tokens {
     /** The layer slider's own accent color. */
     public static final Color SLIDER_ACCENT = Color.web("#7ab");
 
+    /**
+     * The pins a finger drags to move the caret or the ends of a selection ({@link TextHandles}).
+     * The layer slider's blue, the user's pick on 2026-11-21 over the selection's own brighter
+     * blue; a separate token because it is a separate job.
+     */
+    public static final Color TEXT_HANDLE = Color.web("#7ab");
+
     /** Button labels and general interface text. */
     public static final Color TEXT_PRIMARY = Color.web("#ccc");
 
@@ -805,18 +812,32 @@ public final class Tokens {
     /** The Menu icon on a desktop: the same 1.3 em the 3D cube is drawn at, beside it in the bar. */
     public static final double ICON_MENU_SIZE = 1.3 * FONT_CONTROL;
 
+    /**
+     * The microphone icon on the desktop's Voice Command button, beside Menu: the Menu icon's
+     * size, so the two square buttons read as a pair. UI the original never had.
+     */
+    public static final double ICON_MICROPHONE_SIZE = ICON_MENU_SIZE;
+
     /** The Menu icon on the island: 1.3 em of the island's own type, the 3D cube's proportion. */
     public static final double ICON_MENU_EM_TOUCH = 1.3;
 
     /**
-     * The Menu window's size on a desktop, both ways: the size it comes out on the test phone (the
-     * phone this project's device tests run on).
+     * The Menu window's width on a desktop, and the height of most of its pages: the size it comes
+     * out on the test phone (the phone this project's device tests run on).
      *
-     * <p>One box everywhere means Settings and About open exactly where the Menu was, a rule set
-     * when the Menu was added so that one window never shows through another under a translucent
-     * theme later.
+     * <p>Every page replaces the one before in the same window, a rule set when the Menu was added
+     * so that one window never shows through another under a translucent theme later. Since
+     * 2026-11-21 two pages are taller than this: the Menu itself, by as much as its entries need
+     * to show without scrolling, and Settings, by {@link #MENU_SETTINGS_HEIGHT_SHARE}.
      */
     public static final double MENU_WINDOW_SIDE = 334;
+
+    /**
+     * How much taller than {@link #MENU_WINDOW_SIDE} the Menu window's Settings page is: the user's
+     * "about 40%", 2026-11-21, which also leaves room for more settings without crowding the ones
+     * there.
+     */
+    public static final double MENU_SETTINGS_HEIGHT_SHARE = 1.4;
 
     /** How close the Menu window may come to the left and right edges of a phone's screen. */
     public static final double MENU_WINDOW_SIDE_MARGIN = 8;
@@ -915,6 +936,16 @@ public final class Tokens {
     /** The gray an entry that does nothing yet is drawn in, words and border both. */
     public static final Color MENU_INERT_TEXT = TEXT_STATUS;
     public static final Color MENU_INERT_BORDER = BORDER;
+
+    /**
+     * The desktop's microphone button while Voice Command is off, grayed out in the same two grays
+     * as a Menu entry that does nothing yet: its border {@code #444}, and its icon faded until its
+     * white comes out as their {@code #666} words. The opacity is how far {@code #666} lies from the
+     * button's {@code #383838} toward white, so the two stay in step if either gray changes.
+     */
+    public static final Color MICROPHONE_OFF_BORDER = MENU_INERT_BORDER;
+    public static final double MICROPHONE_OFF_OPACITY =
+            (MENU_INERT_TEXT.getRed() - BUTTON_BG.getRed()) / (1 - BUTTON_BG.getRed());
 
     // ------------------------------------------------------ the drawer tabs
 

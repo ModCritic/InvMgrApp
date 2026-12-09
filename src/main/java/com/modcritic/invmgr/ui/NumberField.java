@@ -178,6 +178,14 @@ public final class NumberField extends HBox {
                 javafx.application.Platform.runLater(field::selectAll);
             }
         });
+        // ⚠ ON A PHONE THE LISTENER ABOVE IS NOT ENOUGH FOR A TAP, and until 2026-11-10 a tap
+        // never selected anything there. On a touchscreen JavaFX puts the caret where the finger
+        // lifts, which is after the press that gave the box focus and after the selection queued
+        // above, so the lift cleared it (seen on a Galaxy S9 with taps and 150 ms presses). A
+        // desktop click places the caret on the press instead, which is why NumberFieldFocusTest
+        // passed. TouchTextEditing selects again just after the lift, for a tap that gave the box
+        // focus; the listener still covers the keypad's Next, which has no lift.
+        TouchTextEditing.install(field, () -> selectsOnTouchFocus);
 
         // Marks this box as holding a number, so a phone raises the keypad when it takes
         // focus (what the original gets for free from <input type="number">). The watching is

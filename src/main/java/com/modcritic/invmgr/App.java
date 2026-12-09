@@ -17,6 +17,7 @@ import com.modcritic.invmgr.ui.AddItemDialog;
 import com.modcritic.invmgr.ui.AndroidBridge;
 import com.modcritic.invmgr.ui.AppInfo;
 import com.modcritic.invmgr.ui.Clips;
+import com.modcritic.invmgr.ui.DesktopListener;
 import com.modcritic.invmgr.ui.Device;
 import com.modcritic.invmgr.ui.DragGhost;
 import com.modcritic.invmgr.ui.EditItemDialog;
@@ -38,10 +39,12 @@ import com.modcritic.invmgr.ui.TouchDrawers;
 import com.modcritic.invmgr.ui.TouchIsland;
 import com.modcritic.invmgr.ui.UiScale;
 import com.modcritic.invmgr.ui.View3D;
+import com.modcritic.invmgr.ui.VoiceCommandSession;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,12 +58,14 @@ import javafx.animation.TranslateTransition;
 import javafx.application.Application;
 import javafx.application.ConditionalFeature;
 import javafx.application.Platform;
+import javafx.event.EventHandler;
 import javafx.geometry.Point2D;
 import javafx.scene.Group;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.ScrollEvent;
+import javafx.scene.input.TouchEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -190,6 +195,12 @@ public class App extends Application {
      */
     private SettingsFile settingsFile;
     private SettingsFile.Settings settings = new SettingsFile.Settings();
+    /** Voice Command: a sentence from the triple tap to a filled-in Add Item. Phone only. */
+    private VoiceCommandSession voiceSession;
+    /** Counts presses of the Voice Command switch, so a late answer to an earlier one is ignored. */
+    private int voiceCommandAsks;
+    /** Waits for the answer to Android's microphone dialog, while one is open. */
+    private Timeline awaitingMicrophone;
 
     @Override
     public void start(Stage stage) {
@@ -325,6 +336,7 @@ public class App extends Application {
         Group scaleHost = new Group(root, view3d);
 
         Scene scene = new Scene(scaleHost, INITIAL_WIDTH, INITIAL_HEIGHT);
+        canvas.tripleTap().interruptOnOtherPresses(scene);
         scene.widthProperty().addListener((observable, before, after) -> resizeToLogicalSize(scene));
         scene.heightProperty().addListener((observable, before, after) -> resizeToLogicalSize(scene));
         scene.widthProperty().addListener((observable, before, after) -> resize3d(scene));
@@ -358,6 +370,7 @@ public class App extends Application {
         SystemInsets insets = reserveSpaceForSystemBars();
         reportScreenGeometry(scene, insets);
         watchForRotation(scene);
+        watchForATouchscreen(scene);
         // One watcher for every text box in the window, so a new field cannot be forgotten.
         AndroidBridge.followTheFocusedField(scene);
         // Last of all, and only under -Dinvmgr.verbose=latency: nothing is installed otherwise.
@@ -582,6 +595,18 @@ public class App extends Application {
         // Clicking a box opens its dialog, exactly as in the original: the room is the primary
         // way in, and selection comes from the list.
         canvas.setOnItemActivated(item -> editDialog.open(item));
+        voiceSession = new VoiceCommandSession(addDialog, Device.isAndroid()
+                ? VoiceCommandSession.Ears.PHONE : DesktopListener.forThisComputer(() -> settings.voiceInput),
+                statusBar::show);
+        voiceSession.setPresets(() -> VoiceCommandSession.spoken(state.presets, state.metricMode));
+        canvas.setOnTripleTap(this::startVoiceCommand);
+        // The bars' bare parts count toward a triple tap as well as the room's empty floor: their
+        // backgrounds, the gaps between buttons, and their labels (the user's design for Voice
+        // Command), and so does the item list's empty space. The scene-wide part only watches
+        // presses, to start a count over.
+        canvas.tripleTap().countBareTapsOn(topWrap);
+        canvas.tripleTap().countBareTapsOn(statusBar);
+        listPanel.countTripleTaps(canvas.tripleTap());
 
         canvas.setOnItemHover((item, sceneX, sceneY) ->
                 tooltip.show(TextFormat.tooltipText(state, item), sceneX, sceneY));
@@ -636,13 +661,40 @@ public class App extends Application {
         topBar.setOnPlanChanged(() -> { });
 
         topBar.setOnMenu(menuWindow::show);
+        topBar.setOnMicrophone(this::startVoiceCommand);
+        updateMicrophone();
+        // The microphones are looked up now, in the background, so the list is ready when Settings
+        // opens and the first press of the microphone button records at once (the user's choice,
+        // 2026-11-14: on some computers the lookup takes many seconds).
+        if (!Device.isAndroid() && DesktopListener.canListenHere()) {
+            DesktopListener.lookAhead();
+        }
         menuWindow.setOnMetric(topBar::toggleMetric);
+        // How conformable items are changes what holds what up, so the room restacks at once, the
+        // way it does after a drag. With Layer Collision on the restack does nothing and the
+        // change waits for the switch, like every other cause.
+        menuWindow.setOnConformChanged(() -> {
+            Stacking.recomputeAllBaseHeights(state);
+            canvas.refreshItemAppearance();
+            sliderDrawer.rebuild();
+            listPanel.rebuild();
+            listPanel.setSelectedId(canvas.selectedId());
+        });
         menuWindow.setOnResetRoom(resetDialog::open);
         menuWindow.setOnOpenLink(this::openLink);
         menuWindow.setOnHideSystemBars(this::setHideSystemBars);
+        menuWindow.setOnVoiceCommand(this::setVoiceCommand);
+        menuWindow.setOnVoiceInput(this::setVoiceInput);
+        menuWindow.setVoiceInput(settings.voiceInput);
+        menuWindow.setVoiceCommand(settings.voiceCommand);
         menuWindow.setOnFeedbackByEmail(this::feedbackByEmail);
         menuWindow.setOnFeedbackByIssue(this::feedbackByIssue);
         menuWindow.setHideSystemBars(settings.hideSystemBars);
+        menuWindow.setOnInvertLookAndPan(this::setInvertLookAndPan);
+        menuWindow.setInvertLookAndPan(settings.invertLookAndPan);
+        // A phone is a touchscreen. A desktop shows the switch grayed until a touch has arrived;
+        // see watchForATouchscreen.
+        menuWindow.setTouchscreenFound(Device.isTouch() || settings.touchscreenSeen);
         menuWindow.setPrivacyPolicy(AppInfo.privacyPolicy(Device.isAndroid(), AppDataDir.current()));
         resetDialog.setOnReset(this::resetRoom);
 
@@ -654,14 +706,20 @@ public class App extends Application {
         addDialog.setOnAdd(this::addItem);
         addDialog.setOnStatus(statusBar::show);
         addDialog.setOnDefinePreset(presetDialog::open);
+        addDialog.setOnEditPreset(presetDialog::edit);
+        presetDialog.setVoiceCommandOn(() -> settings.voiceCommand);
 
         presetDialog.setOnSave((slot, preset) -> {
             state.presets.set(slot, preset);
             addDialog.refreshPresets();
+            editDialog.refreshPresets();
             statusBar.show("Preset \"" + preset.name + "\" saved.");
         });
 
         editDialog.setOnApply(this::applyEdit);
+        editDialog.setOnStatus(statusBar::show);
+        editDialog.setOnDefinePreset(presetDialog::open);
+        editDialog.setOnEditPreset(presetDialog::edit);
         editDialog.setOnDelete(item -> canvas.deleteItem(item.id));
         editDialog.setOnSwap(this::swapItem);
 
@@ -905,15 +963,17 @@ public class App extends Application {
             statusBar.show("Save error: " + why);
             onFailed.accept(why);
         };
+        // One name for both, dated so that Android's picker never runs out of numbers for it.
+        String name = SaveFormat.suggestedFileName(LocalDateTime.now());
         if (AndroidBridge.isAvailable()) {
             // The phone has no FileChooser at all; see saveOnAndroid.
-            AndroidBridge.saveFile("room_inventory.json", AndroidBridge.JSON, SaveFormat.save(state));
+            AndroidBridge.saveFile(name, AndroidBridge.JSON, SaveFormat.save(state));
             AndroidBridge.awaitFile(ignored -> saved.run(), failed, onBackedOut);
             return;
         }
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Save room");
-        chooser.setInitialFileName("room_inventory.json");
+        chooser.setInitialFileName(name);
         chooser.getExtensionFilters().add(
                 new FileChooser.ExtensionFilter("Room inventory", "*.json"));
 
@@ -939,19 +999,186 @@ public class App extends Application {
      * <p>A save that fails is said in the status bar and does not undo the change: the bars do what
      * was asked for now, and only the next launch forgets it.
      */
+    /**
+     * Turns Voice Command on or off and saves the choice. On a phone, switching it on first checks
+     * that the speech recognizer opens on this phone, then asks Android for the microphone, unless
+     * it is already allowed, and stays off if either says no, saying so under the switch: a phone
+     * the recognizer cannot run on is never asked for the microphone. On a desktop it stays off,
+     * saying why, when the recognizer or a microphone is missing.
+     */
+    private void setVoiceCommand(boolean on) {
+        if (awaitingMicrophone != null) {
+            awaitingMicrophone.stop();
+            awaitingMicrophone = null;
+        }
+        int asked = ++voiceCommandAsks;
+        menuWindow.setVoiceCommandMessage("");
+        if (!Device.isAndroid()) {
+            // A desktop has no permission to ask for. What can stop Voice Command here is a
+            // computer the recognizer was not built for, or no microphone at all.
+            if (!on) {
+                saveVoiceCommand(false);
+            } else if (!DesktopListener.canListenHere()) {
+                menuWindow.setVoiceCommandMessage("Voice Command's speech recognizer is not in this"
+                        + " copy of InvMgr. It runs on 64-bit Windows and Linux.");
+            } else {
+                // Looking for a microphone can take half a minute on some computers, so it happens
+                // off the app's thread and the switch turns on when the answer comes, unless it was
+                // pressed again meanwhile.
+                menuWindow.setVoiceCommandMessage("Looking for a microphone...");
+                DesktopListener.findMicrophone().whenComplete((found, error) -> Platform.runLater(() -> {
+                    if (asked != voiceCommandAsks) {
+                        return;
+                    }
+                    if (Boolean.TRUE.equals(found)) {
+                        menuWindow.setVoiceCommandMessage("");
+                        saveVoiceCommand(true);
+                    } else {
+                        if (error != null) {
+                            System.err.println("InvMgr: looking for a microphone failed: " + error);
+                        }
+                        menuWindow.setVoiceCommandMessage("No microphone was found. Connect one, then"
+                                + " switch this on again.");
+                    }
+                }));
+            }
+            return;
+        }
+        if (!on) {
+            saveVoiceCommand(false);
+            return;
+        }
+        if (!AndroidBridge.recognizerLoads()) {
+            menuWindow.setVoiceCommandMessage("Voice Command's speech recognizer would not start on"
+                    + " this phone, so Voice Command is off.");
+            return;
+        }
+        if (AndroidBridge.microphoneState() == AndroidBridge.MIC_GRANTED) {
+            saveVoiceCommand(true);
+            return;
+        }
+        AndroidBridge.requestMicrophone();
+        // Android answers its own dialog by calling the Activity, which cannot call into the app,
+        // so the answer is asked for every 100 ms until it arrives.
+        awaitingMicrophone = new Timeline(new KeyFrame(Duration.millis(100), event -> {
+            int answer = AndroidBridge.microphoneState();
+            if (answer == AndroidBridge.MIC_GRANTED || answer == AndroidBridge.MIC_DENIED) {
+                awaitingMicrophone.stop();
+                awaitingMicrophone = null;
+                saveVoiceCommand(answer == AndroidBridge.MIC_GRANTED);
+                if (answer == AndroidBridge.MIC_DENIED) {
+                    menuWindow.setVoiceCommandMessage("InvMgr was not allowed the microphone. To"
+                            + " use Voice Command, allow it for InvMgr in Android's Settings >"
+                            + " Apps, then switch this on again.");
+                }
+            }
+        }));
+        awaitingMicrophone.setCycleCount(Animation.INDEFINITE);
+        awaitingMicrophone.play();
+    }
+
+    /**
+     * Opens Add Item and listens, when Voice Command is on and can listen here: the triple tap's
+     * and the desktop's microphone button's job.
+     */
+    private void startVoiceCommand() {
+        boolean canListen = Device.isAndroid() ? AndroidBridge.isAvailable() : DesktopListener.canListenHere();
+        if (settings.voiceCommand && canListen && !addDialog.isShowing()) {
+            voiceSession.start();
+        }
+    }
+
+    /**
+     * Makes the desktop's microphone button work while Voice Command is on and this computer can
+     * listen, and grays it out otherwise. A phone has no such button.
+     */
+    private void updateMicrophone() {
+        topBar.setMicrophoneOn(!Device.isAndroid() && settings.voiceCommand
+                && DesktopListener.canListenHere());
+    }
+
+    /** Remembers Voice Command on or off, shows it, and writes the settings file. */
+    private void saveVoiceCommand(boolean on) {
+        settings.voiceCommand = on;
+        menuWindow.setVoiceCommand(on);
+        updateMicrophone();
+        saveSettings();
+    }
+
+    /** Remembers the desktop's microphone for Voice Command, by name; blank for the default. */
+    private void setVoiceInput(String name) {
+        settings.voiceInput = name;
+        saveSettings();
+    }
+
+    /**
+     * Writes the settings file, and says so in the status bar when it cannot. Does nothing for an
+     * app given no folder to keep it in, which is most UI tests.
+     */
+    private void saveSettings() {
+        if (settingsFile == null) {
+            return;
+        }
+        try {
+            settingsFile.save(settings);
+        } catch (IOException e) {
+            System.err.println("InvMgr: could not save the settings: " + e.getMessage());
+            statusBar.show("Settings could not be saved: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Remembers whether a drag in the 3D view pulls the room along, hands it to the 3D view's
+     * finger recognizer, shows it on the switch, and writes the settings file. Touches only; the
+     * mouse is never inverted.
+     */
+    private void setInvertLookAndPan(boolean inverted) {
+        settings.invertLookAndPan = inverted;
+        view3d.controls().gesture().setInverted(inverted);
+        menuWindow.setInvertLookAndPan(inverted);
+        saveSettings();
+    }
+
+    /**
+     * On a desktop, waits for the first touch and then lets Settings' Invert look and pan switch
+     * be used, remembering in the settings file that this computer has a touchscreen.
+     *
+     * <p><b>Why a touch and not a question.</b> JavaFX has one, {@code ConditionalFeature.INPUT_TOUCH},
+     * and on a desktop it always answers no: read out of JavaFX 21's own classes on 2026-11-21, the
+     * glass layer's {@code Application.hasTouch()} returns false and none of the Windows, Linux or
+     * macOS versions overrides it. What JavaFX does do differs by system, read from its native
+     * libraries the same day. On Windows, {@code glass.dll} registers the window for touch and
+     * sends real touch events, the ones the 3D view inverts. On Linux, {@code libglassgtk3.so} has
+     * no touch code at all, so a touchscreen arrives as a plain mouse, and the 3D view treats it as
+     * one, uninverted. macOS sends the trackpad's touches marked as not made on the screen, and
+     * {@code Scene} drops every such touch before it becomes a {@code TouchEvent}, so a trackpad
+     * never gets this far. A touch event reaching the window is therefore the one sign that the
+     * switch can change anything here, and it is exact.
+     *
+     * <p>A phone always has a touchscreen, so this watches nothing there.
+     */
+    private void watchForATouchscreen(Scene scene) {
+        if (Device.isTouch() || settings.touchscreenSeen) {
+            return;
+        }
+        EventHandler<TouchEvent> first = new EventHandler<>() {
+            @Override
+            public void handle(TouchEvent event) {
+                scene.removeEventFilter(TouchEvent.ANY, this);
+                settings.touchscreenSeen = true;
+                menuWindow.setTouchscreenFound(true);
+                saveSettings();
+            }
+        };
+        scene.addEventFilter(TouchEvent.ANY, first);
+    }
+
     private void setHideSystemBars(boolean hidden) {
         settings.hideSystemBars = hidden;
         AndroidBridge.setSystemBarsHidden(hidden);
         reserveSpaceForSystemBars();
         menuWindow.setHideSystemBars(hidden);
-        if (settingsFile != null) {
-            try {
-                settingsFile.save(settings);
-            } catch (IOException e) {
-                System.err.println("InvMgr: could not save the settings: " + e.getMessage());
-                statusBar.show("Settings could not be saved: " + e.getMessage());
-            }
-        }
+        saveSettings();
     }
 
     /**
@@ -1508,6 +1735,7 @@ public class App extends Application {
         // from one answer. Read here rather than inside the view, so the view can be laid out
         // either way from a test without a system property the whole JVM would see.
         view3d.setTouchControls(Device.isTouch());
+        view3d.controls().gesture().setInverted(settings.invertLookAndPan);
     }
 
     /** The item with this id, or null. A plain scan; see {@code ThreeDControls.updateHover}. */

@@ -18,6 +18,7 @@ import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ContentDisplay;
 import javafx.scene.control.Label;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.paint.Color;
@@ -58,6 +59,10 @@ public final class TopBar extends FlowPane {
     private final Button fit = button("Fit", Tokens.BUTTON_TOGGLE_BG);
     private final Button plan = button("Plan", Tokens.BUTTON_TOGGLE_BG);
     private final Button menu = buildMenuButton();
+    private final Button microphone = buildMicrophoneButton();
+    /** Whether Voice Command is on, so the microphone button works; see setMicrophoneOn. */
+    private boolean microphoneOn;
+    private Tooltip microphoneHint;
 
     /** Called when the room's size changes, so the canvas can redraw and the slider rebuild. */
     private Runnable onRoomChanged = () -> { };
@@ -69,6 +74,7 @@ public final class TopBar extends FlowPane {
     private Runnable onFitChanged = () -> { };
     private Runnable onMetricChanged = () -> { };
     private Runnable onMenu = () -> { };
+    private Runnable onMicrophone = () -> { };
     private Runnable onPlanChanged = () -> { };
     private Runnable onAdd = () -> { };
     private Runnable onSave = () -> { };
@@ -110,7 +116,9 @@ public final class TopBar extends FlowPane {
                     field(widthLabel, widthField),
                     field(lengthLabel, lengthField),
                     field(heightLabel, heightField),
-                    setRoom, layerCollision, save, load, threeD, add, undo, fit, plan, menu);
+                    setRoom, layerCollision, save, load, threeD, add, undo, fit, plan, menu,
+                    microphone);
+            // A phone starts listening with a triple tap instead and never has this button.
         }
 
         // Folding is set up on every platform, not only on touch. Only a phone ever asks for it,
@@ -121,6 +129,8 @@ public final class TopBar extends FlowPane {
         extent.addListener((observable, before, after) -> applyExtent(after.doubleValue()));
 
         wireControls();
+        // Grayed out until the app says Voice Command is on.
+        setMicrophoneOn(false);
     }
 
     /**
@@ -402,6 +412,12 @@ public final class TopBar extends FlowPane {
         fit.setOnAction(event -> toggleFit());
         plan.setOnAction(event -> togglePlan());
         menu.setOnAction(event -> onMenu.run());
+        microphone.setOnAction(event -> {
+            if (microphoneOn) {
+                onMicrophone.run();
+            }
+        });
+        onHover(microphone, () -> styleMicrophone(true), () -> styleMicrophone(false));
         save.setOnAction(event -> onSave.run());
         load.setOnAction(event -> onLoad.run());
         threeD.setOnAction(event -> onThreeD.run());
@@ -417,6 +433,7 @@ public final class TopBar extends FlowPane {
         Hints.attach(fit, "Fit to Screen");
         Hints.attach(plan, "Planning Mode");
         Hints.attach(menu, "Menu");
+        microphoneHint = Hints.attach(microphone, MICROPHONE_HINT_ON);
 
         // Enter in any of the three fields applies the room, which is what anyone typing a
         // number expects; reaching for the button every time would be tedious.
@@ -452,6 +469,40 @@ public final class TopBar extends FlowPane {
     /** What the Menu button opens. See {@code MenuWindow}. */
     public void setOnMenu(Runnable handler) {
         this.onMenu = or(handler);
+    }
+
+    /** What the microphone button does: open Add Item and listen. See {@code App}. */
+    public void setOnMicrophone(Runnable handler) {
+        this.onMicrophone = or(handler);
+    }
+
+    /** The microphone button's hover hint while Voice Command is on. */
+    static final String MICROPHONE_HINT_ON = "Voice Command";
+
+    /** The microphone button's hover hint while Voice Command is off, saying how to switch it on. */
+    static final String MICROPHONE_HINT_OFF = "Voice Command is off. Switch it on in Menu > Settings.";
+
+    /**
+     * Makes the desktop's microphone button work, or grays it out: working while Voice Command is
+     * on and this computer can listen, grayed out otherwise. Grayed out, it is drawn in the gray of
+     * the Menu's entries that do nothing yet, does nothing when pressed, does not light up under the
+     * pointer, and its hover hint says Voice Command is off and where to switch it on. It stays in
+     * the bar either way, so it can be found before Voice Command is switched on. Grayed out by
+     * hand rather than with {@code setDisable}, because a disabled button gets no mouse events at
+     * all and its hint would never show. Does nothing visible on a phone, whose bar never holds the
+     * button.
+     */
+    public void setMicrophoneOn(boolean on) {
+        microphoneOn = on;
+        microphoneHint.setText(on ? MICROPHONE_HINT_ON : MICROPHONE_HINT_OFF);
+        styleMicrophone(false);
+    }
+
+    /** The microphone button's colors for its state, lit as the other buttons are when hovered and on. */
+    private void styleMicrophone(boolean hovered) {
+        applyButtonStyle(microphone, microphoneOn && hovered ? Tokens.BUTTON_BG_HOVER : Tokens.BUTTON_BG,
+                microphoneOn ? Tokens.CONTROL_BORDER : Tokens.MICROPHONE_OFF_BORDER, Tokens.TEXT_PRIMARY);
+        microphone.getGraphic().setOpacity(microphoneOn ? 1 : Tokens.MICROPHONE_OFF_OPACITY);
     }
 
     public void setOnPlanChanged(Runnable handler) {
@@ -760,6 +811,21 @@ public final class TopBar extends FlowPane {
     }
 
     /**
+     * The desktop's Voice Command button, drawn from {@code assets/icons/btn-mic.svg}: last in the
+     * bar, beside the Menu button, which the Settings note under Voice Command names it by. Built
+     * like the Menu button, the same square and the same plain gray, so the two read as a pair and
+     * neither can make the bar taller. Its colors depend on whether Voice Command is on, so
+     * {@link #setMicrophoneOn} sets them, and the hover wiring is in {@code wireControls}.
+     */
+    private static Button buildMicrophoneButton() {
+        Button button = new Button();
+        button.setGraphic(Icons.microphone(Tokens.ICON_MICROPHONE_SIZE));
+        button.setPadding(Insets.EMPTY);
+        pin(button, Tokens.MENU_BUTTON_SIDE, Tokens.MENU_BUTTON_SIDE);
+        return button;
+    }
+
+    /**
      * Sizes the Menu button for the island: a square as tall as the {@code ▼} beside it, with the
      * icon drawn at the island's own type.
      *
@@ -1040,6 +1106,10 @@ public final class TopBar extends FlowPane {
 
     public Button menuButton() {
         return menu;
+    }
+
+    public Button microphoneButton() {
+        return microphone;
     }
 
     public Button undoButton() {

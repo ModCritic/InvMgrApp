@@ -8,7 +8,9 @@ import java.util.function.Predicate;
 import javafx.animation.AnimationTimer;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.input.MouseButton;
 import javafx.scene.layout.HBox;
 import javafx.scene.paint.Color;
@@ -20,9 +22,10 @@ import javafx.scene.text.Font;
  * The little row of saved box sizes along the top of the Add Item dialog.
  *
  * <p>A preset is a shortcut, nothing more: two letters standing for a width, length and height
- * you use often. Clicking one fills in the three dimension boxes below. An empty slot
- * (shown as {@code ...}) opens a small dialog to define one, and the green {@code +} adds
- * another empty slot on the end.
+ * you use often. Clicking one fills in the three dimension boxes below, and double-clicking (or
+ * double-tapping) one opens it to change, the way double-tapping a box in the room does. An empty
+ * slot (shown as {@code ...}) opens a small dialog to define one, and the green {@code +} adds
+ * another empty slot on the end. Add Item has this row in its heading and Edit Item under its own.
  *
  * <p>They are saved <b>in the room file</b> rather than in a settings store, which is
  * deliberate in the original: the sizes that matter are the ones in the room you are working
@@ -44,6 +47,7 @@ public final class PresetSlots extends HBox {
 
     private Consumer<Preset> onApply = preset -> { };
     private IntConsumer onDefine = index -> { };
+    private java.util.function.BiConsumer<Integer, Preset> onEdit = (index, preset) -> { };
     private Consumer<String> onStatus = message -> { };
 
     /**
@@ -77,7 +81,34 @@ public final class PresetSlots extends HBox {
         rebuild();
     }
 
-    /** Called with the preset whose dimensions should be copied into the Add fields. */
+    /**
+     * A row that scrolls sideways, holding {@code leading} and then the slots, because presets can
+     * be added without limit and a dialog must not grow wider than the window to fit forty of them.
+     * Add Item puts its heading in front; Edit Item puts a "Presets:" caption there.
+     */
+    public ScrollPane inStrip(Node... leading) {
+        HBox strip = new HBox(Tokens.DIALOG_TITLE_GAP, leading);
+        strip.getChildren().add(this);
+        strip.setAlignment(Pos.CENTER_LEFT);
+
+        ScrollPane scroller = new ScrollPane(strip);
+        scroller.setFitToHeight(true);
+        scroller.setVbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroller.setHbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        scroller.setMinViewportHeight(Tokens.PRESET_SIZE);
+        // On a phone the strip stops at its ends, rather than stretching past them and springing
+        // back (the user, 2026-09-26; see ScrollEnds).
+        ScrollEnds.install(scroller);
+        // And it carries on after a flick, sideways, the way the item list does up and down (the
+        // user, 2026-10-31); see ListCoast for why a scroll pane on a phone needs one of its own.
+        ListCoast.installSideways(scroller);
+        scroller.setStyle("-fx-background: transparent; -fx-background-color: transparent;"
+                + "-fx-padding: 0;");
+        strip.setStyle("-fx-background-color: transparent;");
+        return scroller;
+    }
+
+    /** Called with the preset whose dimensions should be copied into the dialog's size boxes. */
     public void setOnApply(Consumer<Preset> handler) {
         this.onApply = handler == null ? preset -> { } : handler;
     }
@@ -85,6 +116,11 @@ public final class PresetSlots extends HBox {
     /** Called with the slot number that should be filled in. */
     public void setOnDefine(IntConsumer handler) {
         this.onDefine = handler == null ? index -> { } : handler;
+    }
+
+    /** Called with a filled slot's number and preset when it is double-clicked or double-tapped. */
+    public void setOnEdit(java.util.function.BiConsumer<Integer, Preset> handler) {
+        this.onEdit = handler == null ? (index, preset) -> { } : handler;
     }
 
     public void setOnStatus(Consumer<String> handler) {
@@ -130,7 +166,7 @@ public final class PresetSlots extends HBox {
         // on hover, which on Android means part-way through the hold it would be fighting.
         if (!Device.isTouch()) {
             Hints.attach(button, filled
-                    ? preset.name + ": click to use, right-click to delete"
+                    ? preset.name + ": click to use, double-click to edit, right-click to delete"
                     : "Empty preset: click to set dimensions");
         }
 
@@ -141,6 +177,12 @@ public final class PresetSlots extends HBox {
                 if (event.getButton() == MouseButton.SECONDARY) {
                     confirmDelete(index, preset);
                     event.consume();
+                }
+            });
+            // The first click already used the preset, which is harmless: the second opens it.
+            button.setOnMouseClicked(event -> {
+                if (event.getButton() == MouseButton.PRIMARY && event.getClickCount() == 2) {
+                    onEdit.accept(index, preset);
                 }
             });
         }
@@ -247,7 +289,11 @@ public final class PresetSlots extends HBox {
                 event.consume();
                 return;
             }
-            if (outcome == TouchGesture.Outcome.TAP || outcome == TouchGesture.Outcome.DOUBLE_TAP) {
+            if (outcome == TouchGesture.Outcome.DOUBLE_TAP && filled) {
+                // The first tap already used the preset; the second opens it to change.
+                onEdit.accept(index, preset);
+                event.consume();
+            } else if (outcome == TouchGesture.Outcome.TAP || outcome == TouchGesture.Outcome.DOUBLE_TAP) {
                 apply(index, preset, filled);
                 event.consume();
             }

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.modcritic.invmgr.App;
 import com.modcritic.invmgr.model.Preset;
+import java.util.List;
 import javafx.event.Event;
 import javafx.event.EventType;
 import javafx.geometry.Bounds;
@@ -479,22 +480,25 @@ class TouchLayoutTest extends ApplicationTest {
     // ------------------------------------------------------------------ the Menu
 
     @Test
-    @DisplayName("the island's Menu button opens a 334 px square, centered between the phone's bars")
+    @DisplayName("the island's Menu button opens a window 334 px wide and tall enough for every entry, centered between the phone's bars")
     void theMenuWindowSitsBetweenTheBars() {
         clickOn(app.island().menuButton());
         layOut();
         MenuWindow menu = app.menuWindow();
         assertTrue(menu.isShowing(), "the island's Menu button opens it");
 
-        // The Menu window's size on the test phone, and the one MenuWindowTest works out: half of
+        // The Menu window's width on the test phone, and the one MenuWindowTest works out: half of
         // 740 less the 24 px status bar and the 48 px navigation bar.
         Bounds panel = menu.panel().localToScene(menu.panel().getLayoutBounds());
         assertEquals(334, panel.getWidth(), 0.5);
-        assertEquals(334, panel.getHeight(), 0.5);
+        // Tall enough for all six entries (the user, 2026-11-21): 24 px of padding top and bottom,
+        // a 1 px border top and bottom, the 41 px title row and its 12 px margin, and six 40 px
+        // entries 8 px apart, 280. 48 + 2 + 41 + 12 + 280 = 383.
+        assertEquals(383, panel.getHeight(), 0.5);
 
         // Centered in what the bars leave, 24 to 692, not in the whole 740. Centered in the whole
         // glass it would sit 12 px lower, and on its side it would slide up under the clock.
-        assertEquals(24 + (740 - 24 - 48 - 334) / 2.0, panel.getMinY(), 0.5);
+        assertEquals(24 + (740 - 24 - 48 - 383) / 2.0, panel.getMinY(), 0.5);
         assertEquals((360 - 334) / 2.0, panel.getMinX(), 0.5);
 
         WaitForAsyncUtils.waitForAsyncFx(5000, () -> {
@@ -504,8 +508,8 @@ class TouchLayoutTest extends ApplicationTest {
     }
 
     @Test
-    @DisplayName("on a phone the Menu has six entries in order, and scrolls to show the last")
-    void theMenusEntriesScroll() {
+    @DisplayName("on a phone the Menu has six entries in order, and shows them all without scrolling")
+    void theMenusEntriesAllShow() {
         clickOn(app.island().menuButton());
         layOut();
         MenuWindow menu = app.menuWindow();
@@ -528,12 +532,50 @@ class TouchLayoutTest extends ApplicationTest {
         System.out.println("The Menu on a phone: entries " + entries.getLayoutBounds().getHeight()
                 + " in " + scroller.getViewportBounds().getHeight() + "; the page's top is "
                 + (page.getMinY() - top.getMinY()) + " below the window's top");
-        // Six entries are more than a 334 px square holds under its title, so the page scrolls:
-        // the user's rule for a sixth entry (2026-09-25), with ScrollHint's bar on a phone.
-        assertTrue(entries.getLayoutBounds().getHeight() > scroller.getViewportBounds().getHeight(),
-                "the entries should run past the square and scroll: "
+        // Six entries were more than the 334 px square held, so from 2026-09-25 the page scrolled.
+        // Since 2026-11-21 the window grows to fit them instead (the user's word), so nothing on
+        // the Menu page is ever out of sight on an upright phone.
+        assertTrue(entries.getLayoutBounds().getHeight() <= scroller.getViewportBounds().getHeight(),
+                "every entry should show without scrolling: "
                         + entries.getLayoutBounds().getHeight() + " in "
                         + scroller.getViewportBounds().getHeight());
+
+        WaitForAsyncUtils.waitForAsyncFx(5000, () -> {
+            menu.hide();
+            return null;
+        });
+    }
+
+    @Test
+    @DisplayName("on a phone Settings is 40 percent taller than the square, with Invert look and pan on and under Hide system bars")
+    void theSettingsPageOnAPhone() {
+        clickOn(app.island().menuButton());
+        layOut();
+        MenuWindow menu = app.menuWindow();
+        clickOn(menu.settingsEntry());
+        layOut();
+
+        Bounds panel = menu.panel().localToScene(menu.panel().getLayoutBounds());
+        assertEquals(334, panel.getWidth(), 0.5, "the same width as every page");
+        assertEquals(468, panel.getHeight(), 0.5, "334 x 1.4 is 467.6, rounded to 468");
+        assertEquals(24 + (740 - 24 - 48 - 468) / 2.0, panel.getMinY(), 0.5,
+                "centered between the bars like the Menu");
+
+        // The order the user approved on the mockup: Hide system bars and its note, then Invert
+        // look and pan, then Voice Command.
+        List<String> text = menu.pageText();
+        int bars = text.indexOf("Hide system bars");
+        int invert = text.indexOf("Invert look and pan");
+        int voice = text.indexOf("Voice Command");
+        assertTrue(bars >= 0 && invert > bars && voice > invert, text.toString());
+        assertTrue(text.indexOf(MenuWindow.HIDE_BARS_NOTE) < invert, text.toString());
+        assertTrue(text.indexOf(MenuWindow.INVERT_NOTE) > invert
+                && text.indexOf(MenuWindow.INVERT_NOTE) < voice, text.toString());
+
+        Button toggle = menu.invertLookAndPanToggle();
+        assertEquals("On", toggle.getText(), "on by default");
+        assertFalse(toggle.isDisabled(), "a phone is a touchscreen, so never grayed out");
+        assertEquals("", menu.invertLookAndPanMessage().getText());
 
         WaitForAsyncUtils.waitForAsyncFx(5000, () -> {
             menu.hide();
@@ -610,7 +652,7 @@ class TouchLayoutTest extends ApplicationTest {
         // missing when it hid its last paragraph with nothing to say so. The device suite checks
         // the bar.
         assertTrue(menu.pageText().contains(
-                AppInfo.privacyPolicy(true, java.nio.file.Path.of("/unused")).get(1)),
+                AppInfo.privacyPolicy(true, java.nio.file.Path.of("/unused")).get(3)),
                 "the phone gets the sentence about uninstalling: " + menu.pageText());
 
         WaitForAsyncUtils.waitForAsyncFx(5000, () -> {

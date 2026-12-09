@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Builds the signed InvMgr that goes to Google Play, and checks it.
+# Builds the two signed InvMgr Android apps, Google Play's and GitHub Releases', and checks them.
 #
 # Run it yourself, in your own terminal:
 #
 #     tools/android/build-release.sh
 #
-# It asks for the keystore's two passwords without showing them, builds, and then checks
+# Google Play's carries Google's Play Age Signals library, which California and Alabama require
+# of apps on Google Play from 2027; GitHub's carries no Google code. Nothing else differs.
+#
+# It asks for the keystore's two passwords without showing them, builds each, and then checks
 # what came out instead of trusting it:
 #
 #   - the APK is not debuggable, which is what Substrate quietly builds if anything about
@@ -16,13 +19,16 @@
 #     for the other;
 #   - every file in the APK and the bundle has one proven origin in tools/licenses/registry.toml,
 #     and every license obligation is met or carries a recorded decision (tools/licenses/check.py);
+#   - Google's classes are in Play's APK and not in GitHub's;
 #
 # and then deletes every file under target/ that holds either password. Substrate writes
 # them in plain text into the Gradle project it generates, and this cleans up whatever
 # else picked them up too, found by searching for the passwords themselves.
 #
-# The bundle (.aab) is what gets uploaded. Both files are copied to target/release/, named
-# for their version, so the next ordinary build cannot overwrite them.
+# Everything is copied to target/release/, named for its version, so the next ordinary build
+# cannot overwrite it: InvMgr-<version>.aab is what gets uploaded to Google Play (with
+# InvMgr-<version>-play.apk and -play-bom/ beside it for checking), and InvMgr-<version>.apk is
+# what goes on the GitHub Release, with -bom/ as before.
 #
 # For a dry run against a throwaway key, set INVMGR_KEYSTORE and INVMGR_KEY_ALIAS. The
 # output then goes to target/release-TEST-KEY/ instead, so it cannot be mistaken for the
@@ -38,7 +44,6 @@ ALIAS="${INVMGR_KEY_ALIAS:-invmgr}"
 GRAALVM_HOME="${GRAALVM_HOME:-$HOME/graalvm-svm-java17-linux-gluon-22.1.0.1-Final}"
 BUILD_TOOLS="$(ls -d "$HOME"/.gluon/substrate/Android/build-tools/*/ | sort -V | tail -1)"
 GVM=target/gluonfx/aarch64-android/gvm
-LOG=target/release-build.log
 
 if [ "$KEYSTORE" = "$REAL_KEYSTORE" ]; then
     OUT=target/release
@@ -56,6 +61,14 @@ done
 [ -d "$GRAALVM_HOME" ] || { echo "No GraalVM at $GRAALVM_HOME" >&2; exit 1; }
 [ -f "$KEYSTORE" ] || { echo "No keystore at $KEYSTORE" >&2; exit 1; }
 export GRAALVM_HOME
+
+# Substrate copies target/classes into a new temporary folder several times a build and never
+# deletes them (ClassPath.java in Substrate 0.0.69), about 290 MB each. Where /tmp is held in
+# memory that fills it, so the copies go to a folder under target/ instead, emptied after each
+# build.
+SUBSTRATE_TMP="$PWD/target/substrate-tmp"
+mkdir -p "$SUBSTRATE_TMP"
+export MAVEN_OPTS="${MAVEN_OPTS:+$MAVEN_OPTS }-Djava.io.tmpdir=$SUBSTRATE_TMP"
 
 # The Licenses page's files are written by a script and committed. Stale ones would ship a page
 # that no longer says what notices.toml says, so stop before the long build rather than after it.
@@ -106,40 +119,78 @@ fi
 KEY_SHA="$(printf '%s' "$KEY_SHA" | tr -d ':' | tr 'A-F' 'a-f')"
 echo "Key \"$ALIAS\" found. Building; this takes a few minutes."
 
-# The license check below reads this build's own link and compile logs; this marks which are new.
-mkdir -p target
-touch target/.release-build-start
-if ! "$MVN" -B -Pandroid,release -Dinvmgr.keystore="$KEYSTORE" -Dinvmgr.keyAlias="$ALIAS" \
-        gluonfx:build gluonfx:package > "$LOG" 2>&1; then
-    echo "The build failed. Its last lines:" >&2
-    tail -30 "$LOG" | mask >&2
-    exit 1
-fi
+# Two builds, since 2026-11-22. Google Play's carries Google's Play Age Signals library, which
+# California and Alabama require of apps on Google Play from 2027 (PlayAgeSignal in src/android
+# says what it does); the build for GitHub Releases carries no Google code. Each is checked on its
+# own, the same way, and each APK's code is checked for Google's classes: required in Play's,
+# refused in GitHub's.
+GOOGLE_CODE='
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+code = b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
+found = b"Lcom/google/android/gms/" in code or b"Lcom/google/android/play/" in code
+sys.exit(0 if found == (sys.argv[2] == "play") else 1)
+'
 
-APK="$GVM/InvMgr.apk"
-AAB="$GVM/InvMgr.aab"
-BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
-if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
-    echo "FAILED: the APK is debuggable, so Substrate built Debug. Its log says why:" >&2
-    grep -i "key store\|keystore" "$LOG" | mask >&2 || true
-    exit 1
-fi
+# build_and_check <play|github>: builds one signed variant into $GVM and checks it; sets VERSION,
+# BADGING and BOM for the copying that follows.
+build_and_check() {
+    local kind="$1" profiles="-Pandroid,release"
+    LOG="target/release-build-$kind.log"
+    if [ "$kind" = "play" ]; then
+        profiles="-Pandroid,release,play"
+    else
+        # Maven never deletes from target/classes, so the Play build's dependency line would
+        # still be there and put Google's library in this one too.
+        rm -f target/classes/META-INF/substrate/dalvik/android-dependencies.txt
+    fi
+    echo "Building the $kind variant; this takes a few minutes."
 
-APK_SHA="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" \
-    | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2; exit}')"
-AAB_SHA="$(keytool -printcert -jarfile "$AAB" | awk '/SHA256:/ {print $2; exit}' \
-    | tr -d ':' | tr 'A-F' 'a-f')"
-if [ "$APK_SHA" != "$KEY_SHA" ] || [ "$AAB_SHA" != "$KEY_SHA" ]; then
-    echo "FAILED: not signed with the key \"$ALIAS\"." >&2
-    echo "    key $KEY_SHA" >&2
-    echo "    apk ${APK_SHA:-none}" >&2
-    echo "    aab ${AAB_SHA:-none}" >&2
-    exit 1
-fi
+    # The license check below reads this build's own link and compile logs; this marks which are new.
+    mkdir -p target
+    touch target/.release-build-start
+    if ! "$MVN" -B "$profiles" -Dinvmgr.keystore="$KEYSTORE" -Dinvmgr.keyAlias="$ALIAS" \
+            gluonfx:build gluonfx:package > "$LOG" 2>&1; then
+        rm -rf "${SUBSTRATE_TMP:?}"/classes*
+        echo "The $kind build failed. Its last lines:" >&2
+        tail -30 "$LOG" | mask >&2
+        exit 1
+    fi
+    rm -rf "${SUBSTRATE_TMP:?}"/classes*
 
-# The license check reads the APK, and Play gets the bundle. Both come out of one Gradle run;
-# this holds them to it for every class file and native library, compared by hash.
-if ! python3 - "$APK" "$AAB" <<'EOF'
+    APK="$GVM/InvMgr.apk"
+    AAB="$GVM/InvMgr.aab"
+    BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
+    if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
+        echo "FAILED: the $kind APK is debuggable, so Substrate built Debug. Its log says why:" >&2
+        grep -i "key store\|keystore" "$LOG" | mask >&2 || true
+        exit 1
+    fi
+
+    APK_SHA="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" \
+        | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2; exit}')"
+    AAB_SHA="$(keytool -printcert -jarfile "$AAB" | awk '/SHA256:/ {print $2; exit}' \
+        | tr -d ':' | tr 'A-F' 'a-f')"
+    if [ "$APK_SHA" != "$KEY_SHA" ] || [ "$AAB_SHA" != "$KEY_SHA" ]; then
+        echo "FAILED: the $kind build is not signed with the key \"$ALIAS\"." >&2
+        echo "    key $KEY_SHA" >&2
+        echo "    apk ${APK_SHA:-none}" >&2
+        echo "    aab ${AAB_SHA:-none}" >&2
+        exit 1
+    fi
+
+    if ! python3 -c "$GOOGLE_CODE" "$APK" "$kind"; then
+        if [ "$kind" = "play" ]; then
+            echo "FAILED: the Play build carries no Google Play Age Signals code; the play profile did not take." >&2
+        else
+            echo "FAILED: the GitHub build carries Google's code; a Play build's leftovers reached it." >&2
+        fi
+        exit 1
+    fi
+
+    # The license check reads the APK, and Play gets the bundle. Both come out of one Gradle run;
+    # this holds them to it for every class file and native library, compared by hash.
+    if ! python3 - "$APK" "$AAB" <<'EOF'
 import hashlib, sys, zipfile
 
 def code(path, prefix):
@@ -155,56 +206,77 @@ def code(path, prefix):
 apk, aab = code(sys.argv[1], ""), code(sys.argv[2], "base/")
 sys.exit(0 if apk and apk == aab else 1)
 EOF
-then
-    echo "FAILED: the bundle's code is not the APK's, so the APK's checks say nothing about it." >&2
-    exit 1
-fi
+    then
+        echo "FAILED: the $kind bundle's code is not the APK's, so the APK's checks say nothing about it." >&2
+        exit 1
+    fi
 
-# The license check proves where every byte of the APK and the bundle came from. For the native
-# library that takes the linker's map, which the build does not write. So the link is rerun from
-# this build's own log with -Wl,-Map added, and the result has to be byte-identical to the library
-# the build made; otherwise the map would describe something else.
-LINK_LOG="$(find target/gluonfx/log -name 'process-link-*.log' -newer target/.release-build-start | sort | tail -1)"
-COMPILE_LOG="$(find target/gluonfx/log -name 'process-compile-*.log' -newer target/.release-build-start | sort | tail -1)"
-LINKED="$PWD/target/gluonfx/aarch64-android/libInvMgr.so"
-BOM=target/release-bom
-if [ -z "$LINK_LOG" ] || [ -z "$COMPILE_LOG" ]; then
-    echo "FAILED: this build wrote no link or compile log, so its native library cannot be checked." >&2
-    exit 1
-fi
-rm -rf "$BOM"
-mkdir -p "$BOM"
-LINK_COMMAND="$(sed -n '/^Command Line/{n;n;p}' "$LINK_LOG")"
-RELINK="${LINK_COMMAND/-o $LINKED/-o $PWD/$BOM/relinked.so -Wl,-Map=$PWD/$BOM/libsubstrate.map}"
-if [ "$RELINK" = "$LINK_COMMAND" ] || ! (cd "$GVM" && eval "$RELINK") > "$BOM/relink.log" 2>&1 \
-        || ! cmp -s "$BOM/relinked.so" "$LINKED"; then
-    echo "FAILED: relinking with a map did not reproduce the library, so the map cannot be trusted." >&2
-    exit 1
-fi
-rm "$BOM/relinked.so"
-cp "$LINK_LOG" "$BOM/link.log"
-cp "$COMPILE_LOG" "$BOM/compile.log"
-cp "$LINKED" "$BOM/libInvMgr.so"
+    # The license check proves where every byte of the APK and the bundle came from. For the native
+    # library that takes the linker's map, which the build does not write. So the link is rerun from
+    # this build's own log with -Wl,-Map added, and the result has to be byte-identical to the library
+    # the build made; otherwise the map would describe something else.
+    local link_log compile_log linked link_command relink
+    link_log="$(find target/gluonfx/log -name 'process-link-*.log' -newer target/.release-build-start | sort | tail -1)"
+    compile_log="$(find target/gluonfx/log -name 'process-compile-*.log' -newer target/.release-build-start | sort | tail -1)"
+    linked="$PWD/target/gluonfx/aarch64-android/libInvMgr.so"
+    BOM="target/release-bom-$kind"
+    if [ -z "$link_log" ] || [ -z "$compile_log" ]; then
+        echo "FAILED: the $kind build wrote no link or compile log, so its native library cannot be checked." >&2
+        exit 1
+    fi
+    rm -rf "$BOM"
+    mkdir -p "$BOM"
+    link_command="$(sed -n '/^Command Line/{n;n;p}' "$link_log")"
+    relink="${link_command/-o $linked/-o $PWD/$BOM/relinked.so -Wl,-Map=$PWD/$BOM/libsubstrate.map}"
+    if [ "$relink" = "$link_command" ] || ! (cd "$GVM" && eval "$relink") > "$BOM/relink.log" 2>&1 \
+            || ! cmp -s "$BOM/relinked.so" "$linked"; then
+        echo "FAILED: relinking the $kind build with a map did not reproduce the library, so the map cannot be trusted." >&2
+        exit 1
+    fi
+    rm "$BOM/relinked.so"
+    cp "$link_log" "$BOM/link.log"
+    cp "$compile_log" "$BOM/compile.log"
+    cp "$linked" "$BOM/libInvMgr.so"
 
-# Run here because a release is the one build that leaves this machine, and 1.0.0 went out
-# without any check: the old one would have failed then, on a class nobody had recorded.
-CHECK=(--build target --native-map "$BOM/libsubstrate.map" --linked "$BOM/libInvMgr.so" --compile-log "$BOM/compile.log")
-if ! { python3 tools/licenses/check.py apk "$APK" "${CHECK[@]}" && python3 tools/licenses/check.py aab "$AAB" "${CHECK[@]}"; } \
-        > target/release-licenses.log 2>&1; then
-    echo "FAILED: the license check found something without a proven origin, or an obligation not met." >&2
-    echo "Do not upload this build. The whole report is in target/release-licenses.log:" >&2
-    grep -E "^(PROBLEM|  .*: no |NO PROVEN|CLAIMED)" target/release-licenses.log | sort -u | head -40 >&2
-    exit 1
-fi
+    # Run here because a release is the one build that leaves this machine, and 1.0.0 went out
+    # without any check: the old one would have failed then, on a class nobody had recorded.
+    local check=(--build target --native-map "$BOM/libsubstrate.map" --linked "$BOM/libInvMgr.so" --compile-log "$BOM/compile.log")
+    local report="target/release-licenses-$kind.log"
+    if ! { python3 tools/licenses/check.py apk "$APK" "${check[@]}" \
+            && { [ "$kind" != "play" ] || python3 tools/licenses/check.py aab "$AAB" "${check[@]}"; }; } \
+            > "$report" 2>&1; then
+        echo "FAILED: the license check found something in the $kind build without a proven origin, or an obligation not met." >&2
+        echo "Do not upload this build. The whole report is in $report:" >&2
+        grep -E "^(PROBLEM|  .*: no |NO PROVEN|CLAIMED)" "$report" | sort -u | head -40 >&2
+        exit 1
+    fi
 
-VERSION="$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionCode='\([0-9]*\)' versionName='\([^']*\)'.*/\2-\1/p")"
+    VERSION="$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionCode='\([0-9]*\)' versionName='\([^']*\)'.*/\2-\1/p")"
+}
+
 mkdir -p "$OUT"
+
+# Google Play's: the bundle is what gets uploaded; its APK and checking files are kept beside it.
+build_and_check play
 cp "$AAB" "$OUT/InvMgr-$VERSION.aab"
+cp "$APK" "$OUT/InvMgr-$VERSION-play.apk"
+rm -rf "$OUT/InvMgr-$VERSION-play-bom"
+cp -r "$BOM" "$OUT/InvMgr-$VERSION-play-bom"
+PLAY_VERSION="$VERSION"
+
+# GitHub Releases': the APK, under the names a Release has always used.
+build_and_check github
+if [ "$VERSION" != "$PLAY_VERSION" ]; then
+    echo "FAILED: the two builds have different versions ($PLAY_VERSION, $VERSION)." >&2
+    exit 1
+fi
 cp "$APK" "$OUT/InvMgr-$VERSION.apk"
 # The map, the logs and the unstripped library: what the license check needs to check this
 # release again later, with the release folder's source bundles.
 rm -rf "$OUT/InvMgr-$VERSION-bom"
 cp -r "$BOM" "$OUT/InvMgr-$VERSION-bom"
-echo "OK: release build, not debuggable, signed with \"$ALIAS\" ($KEY_SHA), licenses checked."
+
+echo "OK: two release builds, not debuggable, signed with \"$ALIAS\" ($KEY_SHA), licenses checked."
 printf '%s\n' "$BADGING" | grep "^package:"
-echo "Upload this one: $OUT/InvMgr-$VERSION.aab"
+echo "Upload this one to Google Play: $OUT/InvMgr-$VERSION.aab"
+echo "Attach this one to the GitHub Release: $OUT/InvMgr-$VERSION.apk"

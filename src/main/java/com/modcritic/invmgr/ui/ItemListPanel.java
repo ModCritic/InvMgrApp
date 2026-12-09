@@ -242,6 +242,7 @@ public final class ItemListPanel extends VBox {
         // The original writes it as a title attribute, in the same place, for the same reason.
         Hints.attach(exportButton, "Export Item List");
         searchField.textProperty().addListener((observable, before, after) -> rebuild());
+        TouchTextEditing.install(searchField);
         Hints.attach(clearSearchButton, "Clear Search");
         clearSearchButton.setOnAction(event -> {
             searchField.clear();
@@ -272,6 +273,17 @@ public final class ItemListPanel extends VBox {
 
     public void setOnPlannedDropped(DropHandler handler) {
         this.onPlannedDropped = handler == null ? (item, x, y) -> { } : handler;
+    }
+
+    /**
+     * Lets three quick taps on the list's empty space count toward {@code tripleTap}, like empty
+     * floor: the header's label and the gaps beside its button and the search box, and the space
+     * below the last row, which is all of the list while it says "No items yet." A row, a button
+     * or the search box is not empty space.
+     */
+    public void countTripleTaps(TripleTap tripleTap) {
+        tripleTap.countBareTapsOn(this);
+        tripleTap.countEmptyPartsOf(scroller);
     }
 
     public void setState(AppState state) {

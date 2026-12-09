@@ -1,0 +1,76 @@
+From 4275d93bd0f4345ef07315a687b811f9e6a65f0d Mon Sep 17 00:00:00 2001
+From: Asteroid <26846254+ModCritic@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 21:57:15 -0600
+Subject: [PATCH] Copy the application's own assets into the APK, stored
+ uncompressed
+
+An application that reads files from its own APK at run time puts them
+in src/android/assets, and they are copied into the generated
+project's app/src/main/assets, the way src/android/res and
+src/android/java are already copied.
+
+The template's build.gradle now stores .ort, .bin and .json assets
+uncompressed (androidResources.noCompress), so the application can read
+them in place through AAssetManager instead of unpacking them into
+memory first.
+
+Version 0.0.69-invmgr5, made for InvMgr:
+https://github.com/ModCritic/InvMgrApp
+---
+ gradle.properties                                      |  2 +-
+ .../substrate/target/AndroidTargetConfiguration.java   | 10 ++++++++++
+ .../native/android/android_project/app/build.gradle    |  6 ++++++
+ 3 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/gradle.properties b/gradle.properties
+index 0170b86..2b00615 100644
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -1,5 +1,5 @@
+ # Substrate Version
+-version = 0.0.69-invmgr4
++version = 0.0.69-invmgr5
+ 
+ jUnitVersion = 5.3.1
+ 
+diff --git a/src/main/java/com/gluonhq/substrate/target/AndroidTargetConfiguration.java b/src/main/java/com/gluonhq/substrate/target/AndroidTargetConfiguration.java
+index fd9d326..9ac62ab 100644
+--- a/src/main/java/com/gluonhq/substrate/target/AndroidTargetConfiguration.java
++++ b/src/main/java/com/gluonhq/substrate/target/AndroidTargetConfiguration.java
+@@ -566,6 +566,16 @@ public class AndroidTargetConfiguration extends PosixTargetConfiguration {
+             FileOps.copyDirectory(userJava, targetJava);
+         }
+ 
++        // src/android/assets is copied the same way, for files the application reads at run time
++        // from its own APK. The template's build.gradle stores the kinds it lists uncompressed, so
++        // they can be read in place instead of unpacked into memory first.
++        Path userAssets = paths.getSourcePath().resolve(projectConfiguration.getTargetTriplet().getOs()).resolve("assets");
++        if (Files.isDirectory(userAssets)) {
++            Path targetAssets = Path.of(androidProject.toString(), "app", "src", "main", "assets");
++            Logger.logDebug("Copying application assets from " + userAssets + " into " + targetAssets);
++            FileOps.copyDirectory(userAssets, targetAssets);
++        }
++
+         androidProject.resolve("gradlew").toFile().setExecutable(true);
+        return androidProject;
+     }
+diff --git a/src/main/resources/native/android/android_project/app/build.gradle b/src/main/resources/native/android/android_project/app/build.gradle
+index 0070b3a..d812fd0 100644
+--- a/src/main/resources/native/android/android_project/app/build.gradle
++++ b/src/main/resources/native/android/android_project/app/build.gradle
+@@ -8,6 +8,12 @@ android {
+         targetCompatibility 1.8
+     }
+ 
++    // Assets of these kinds are stored uncompressed, so the application can read them straight
++    // out of the APK; a compressed asset has to be unpacked into memory first.
++    androidResources {
++        noCompress 'ort', 'bin', 'json'
++    }
++
+     defaultConfig {
+         minSdkVersion 21
+         compileSdk 36
+-- 
+2.56.0
+

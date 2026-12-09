@@ -2,6 +2,7 @@ package com.modcritic.invmgr.ui;
 
 import com.modcritic.invmgr.model.AppState;
 import com.modcritic.invmgr.model.Item;
+import com.modcritic.invmgr.model.Preset;
 import com.modcritic.invmgr.model.Units;
 import java.util.function.Consumer;
 import javafx.application.Platform;
@@ -9,15 +10,21 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.input.KeyCode;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
 
 /**
  * The dialog for changing a box that is already in the room, reached by clicking it, or by
  * double-clicking its row in the list.
  *
  * <p>Same four fields as Add Item, plus two things Add has no use for: a Delete button, and
- * the {@code ↻} button in the corner that turns the box a quarter turn.
+ * the {@code ↻} button in the corner that turns the box a quarter turn. The room's presets sit
+ * in a row of their own under the heading, since the {@code ↻} takes the heading's right end;
+ * tapping one fills in the three sizes, as it does in Add Item.
  *
  * <p><b>The rotate button acts immediately.</b> It does not wait for OK, and pressing Cancel
  * afterwards does not put the box back. That is the original's behavior and it is defensible:
@@ -56,6 +63,8 @@ public final class EditItemDialog extends ModalDialog {
     private final Button swapButton = Dialogs.symbolButton("↻", Dialogs.ButtonKind.PLAIN,
             Tokens.DIALOG_SWAP_BUTTON_SIZE);
 
+    private final PresetSlots presets;
+
     private EditHandler onApply = (item, name, id, w, l, h) -> { };
     private Consumer<Item> onDelete = item -> { };
     private Consumer<Item> onSwap = item -> { };
@@ -63,9 +72,11 @@ public final class EditItemDialog extends ModalDialog {
     public EditItemDialog(Overlays host, AppState state) {
         super(host);
         this.state = state;
+        this.presets = new PresetSlots(state);
 
         content().getChildren().addAll(
                 Dialogs.title("Edit Item"),
+                presetRow(),
                 Dialogs.topAlignedRow(Dialogs.fieldLabel("Name:"), nameField),
                 Dialogs.row(widthLabel, widthField),
                 Dialogs.row(lengthLabel, lengthField),
@@ -109,6 +120,23 @@ public final class EditItemDialog extends ModalDialog {
             }
         });
         heightField.setOnAction(event -> confirm());
+        presets.setOnApply(this::applyPreset);
+    }
+
+    /** "Presets:" and the slots, scrolling sideways like Add Item's heading. */
+    private HBox presetRow() {
+        ScrollPane strip = presets.inStrip();
+        HBox.setHgrow(strip, Priority.ALWAYS);
+        HBox row = new HBox(Tokens.DIALOG_TITLE_GAP, Dialogs.fieldLabel("Presets:"), strip);
+        row.setAlignment(Pos.CENTER_LEFT);
+        VBox.setMargin(row, new Insets(0, 0, Tokens.DIALOG_ROW_MARGIN_BOTTOM, 0));
+        return row;
+    }
+
+    private void applyPreset(Preset preset) {
+        widthField.setValue(displayed(preset.w_in));
+        lengthField.setValue(displayed(preset.l_in));
+        heightField.setValue(displayed(preset.h_in));
     }
 
     // ------------------------------------------------------------------ wiring
@@ -127,6 +155,26 @@ public final class EditItemDialog extends ModalDialog {
 
     public void setState(AppState state) {
         this.state = state;
+        presets.setState(state);
+    }
+
+    /** Passed straight through to the preset row: which slot wants defining. */
+    public void setOnDefinePreset(java.util.function.IntConsumer handler) {
+        presets.setOnDefine(handler);
+    }
+
+    /** Passed straight through to the preset row: which filled slot wants changing. */
+    public void setOnEditPreset(java.util.function.BiConsumer<Integer, Preset> handler) {
+        presets.setOnEdit(handler);
+    }
+
+    public void setOnStatus(Consumer<String> handler) {
+        presets.setOnStatus(handler);
+    }
+
+    /** Redraws the preset slots; call after one is saved or deleted elsewhere. */
+    public void refreshPresets() {
+        presets.rebuild();
     }
 
     // --------------------------------------------------------------- behavior
@@ -134,6 +182,7 @@ public final class EditItemDialog extends ModalDialog {
     /** Opens the dialog on a particular box, filling every field from it. */
     public void open(Item item) {
         this.editing = item;
+        presets.rebuild();
         String unit = state.metricMode ? "cm" : "in";
         widthLabel.setText("Width (" + unit + "):");
         lengthLabel.setText("Length (" + unit + "):");
@@ -211,6 +260,10 @@ public final class EditItemDialog extends ModalDialog {
 
     public Item editingItem() {
         return editing;
+    }
+
+    public PresetSlots presetSlots() {
+        return presets;
     }
 
     public NameField nameField() {

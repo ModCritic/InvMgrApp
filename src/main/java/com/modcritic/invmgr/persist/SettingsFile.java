@@ -22,6 +22,10 @@ import java.util.function.Consumer;
  * <pre>
  * # InvMgr settings. One per line, name=value. Lines this version does not know are ignored.
  * hideSystemBars=true
+ * voiceCommand=false
+ * voiceInput=Microphone (USB Audio Device)
+ * invertLookAndPan=true
+ * touchscreenSeen=false
  * </pre>
  *
  * <p><b>A missing or unreadable file means the defaults, and the log says which.</b> The first
@@ -41,6 +45,32 @@ public final class SettingsFile {
 
     /** Hide the phone's status and navigation bars until a swipe brings them back. Phone only. */
     static final String HIDE_SYSTEM_BARS = "hideSystemBars";
+
+    /**
+     * Voice Command: on a phone three quick taps on bare surface open Add Item and listen, and on a
+     * desktop the microphone button does.
+     */
+    static final String VOICE_COMMAND = "voiceCommand";
+
+    /**
+     * The desktop's input device for Voice Command, by the name Java Sound gives it; blank, the
+     * default, means the system's own default microphone. Desktop only.
+     */
+    static final String VOICE_INPUT = "voiceInput";
+
+    /**
+     * Whether a finger dragged in the 3D view pulls the room along with it (on, the default since
+     * 2026-11-21) or turns and slides the camera the way it goes (off, which is how the original
+     * app behaves). Covers one-finger looking and two-finger sliding, never the pinch. Only touches
+     * read it: the mouse turns the camera the same way whatever it says.
+     */
+    static final String INVERT_LOOK_AND_PAN = "invertLookAndPan";
+
+    /**
+     * Whether this computer has ever sent the app a touch. A desktop's Settings grays out the
+     * switch above until it has, since only a touch can be inverted. A phone never needs it.
+     */
+    static final String TOUCHSCREEN_SEEN = "touchscreenSeen";
 
     private final Path dir;
     private final Path file;
@@ -65,6 +95,14 @@ public final class SettingsFile {
     /** What the app's settings are. Every field's starting value is its default. */
     public static final class Settings {
         public boolean hideSystemBars;
+        public boolean voiceCommand;
+        public String voiceInput = "";
+        /**
+         * On by default, so a file from before this setting existed, which has no line for it,
+         * loads inverted too: the user chose that for everyone, 2026-11-21.
+         */
+        public boolean invertLookAndPan = true;
+        public boolean touchscreenSeen;
     }
 
     /** Reads the file, or gives the defaults and says why. Never throws. */
@@ -103,13 +141,22 @@ public final class SettingsFile {
             }
             String name = line.substring(0, equals).strip();
             String value = line.substring(equals + 1).strip();
-            if (name.equals(HIDE_SYSTEM_BARS)) {
+            if (name.equals(VOICE_INPUT)) {
+                settings.voiceInput = value;
+            } else if (name.equals(HIDE_SYSTEM_BARS) || name.equals(VOICE_COMMAND)
+                    || name.equals(INVERT_LOOK_AND_PAN) || name.equals(TOUCHSCREEN_SEEN)) {
                 Boolean on = yesOrNo(value);
                 if (on == null) {
-                    problems.accept(HIDE_SYSTEM_BARS + " should be true or false, not \"" + value
+                    problems.accept(name + " should be true or false, not \"" + value
                             + "\"; using the default");
-                } else {
+                } else if (name.equals(HIDE_SYSTEM_BARS)) {
                     settings.hideSystemBars = on;
+                } else if (name.equals(VOICE_COMMAND)) {
+                    settings.voiceCommand = on;
+                } else if (name.equals(INVERT_LOOK_AND_PAN)) {
+                    settings.invertLookAndPan = on;
+                } else {
+                    settings.touchscreenSeen = on;
                 }
             }
         }
@@ -130,7 +177,13 @@ public final class SettingsFile {
     static String format(Settings settings) {
         return "# InvMgr settings. One per line, name=value. Lines this version does not know are"
                 + " ignored.\n"
-                + HIDE_SYSTEM_BARS + "=" + settings.hideSystemBars + "\n";
+                + HIDE_SYSTEM_BARS + "=" + settings.hideSystemBars + "\n"
+                + VOICE_COMMAND + "=" + settings.voiceCommand + "\n"
+                // A line break inside the name would end the line early and the rest would read as
+                // a line of its own, so none survives. No device name seen has one.
+                + VOICE_INPUT + "=" + settings.voiceInput.replaceAll("\\R", " ").strip() + "\n"
+                + INVERT_LOOK_AND_PAN + "=" + settings.invertLookAndPan + "\n"
+                + TOUCHSCREEN_SEEN + "=" + settings.touchscreenSeen + "\n";
     }
 
     /**

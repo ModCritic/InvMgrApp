@@ -9,6 +9,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -66,6 +68,12 @@ public final class SaveFormat {
 
     /** Why a file over {@link #MAX_FILE_BYTES} was refused; shown after "Load error: ". */
     public static final String TOO_LARGE = "the file is over 4 MB, and no room file is that big.";
+
+    /**
+     * A preset's Voice Command keywords, a list of text, written after its sizes and only when it
+     * has some. This app's addition: the original ignores the key, and saving from it drops it.
+     */
+    static final String VOICE_KEYWORDS = "voiceKeywords";
 
     private SaveFormat() {
     }
@@ -243,6 +251,15 @@ public final class SaveFormat {
         loaded.layerCollision = Boolean.TRUE.equals(Json.get(state, "layerCollision"))
                 || Boolean.TRUE.equals(Json.get(state, "floorCollision"));
 
+        // How conformable items are: this app's own two keys, which the original ignores. A
+        // tolerance other than the four Settings offers is not one this app wrote, so it falls
+        // back to not at all, as an out-of-range number does everywhere else in this loader.
+        double tolerance = safeNum(Json.get(state, "conformTolerance_in"), 0, 1, 0);
+        loaded.conformTolerance_in =
+                AppState.CONFORM_TOLERANCES_IN.contains(tolerance) ? tolerance : 0;
+        loaded.conformIdFilter =
+                safeText(Json.get(state, "conformIdFilter"), Item.MAX_CUSTOM_ID_LENGTH);
+
         loaded.presets = loadPresets(Json.get(state, "presets"));
 
         return new LoadResult(loaded, null);
@@ -265,14 +282,20 @@ public final class SaveFormat {
                     presets.add(null);
                     continue;
                 }
-                presets.add(new Preset(
+                Preset preset = new Preset(
                         truncate((String) name, Preset.MAX_NAME_LENGTH),
                         safeNum(Json.get(slotMap, "w_in"), Item.MIN_DIMENSION_IN,
                                 Item.MAX_DIMENSION_IN, Item.DEFAULT_DIMENSION_IN),
                         safeNum(Json.get(slotMap, "l_in"), Item.MIN_DIMENSION_IN,
                                 Item.MAX_DIMENSION_IN, Item.DEFAULT_DIMENSION_IN),
                         safeNum(Json.get(slotMap, "h_in"), Item.MIN_DIMENSION_IN,
-                                Item.MAX_DIMENSION_IN, Item.DEFAULT_DIMENSION_IN)));
+                                Item.MAX_DIMENSION_IN, Item.DEFAULT_DIMENSION_IN));
+                // An addition of this app's, which the original ignores: anything but a list of
+                // text reads as none, and a bad entry in the list is dropped on its own.
+                if (Json.get(slotMap, VOICE_KEYWORDS) instanceof List<?> words) {
+                    preset.keywords.addAll(Preset.keywordsFrom(words));
+                }
+                presets.add(preset);
             }
         }
         if (presets.isEmpty()) {
@@ -335,6 +358,40 @@ public final class SaveFormat {
     // ------------------------------------------------------------------- save
 
     /**
+     * The date and time in a suggested save name, "2026-11-21 16-07".
+     *
+     * <p>Hyphens between hour and minute because a colon is refused in a file name on Windows
+     * and on the FAT-formatted memory cards phones use. A formatter made from a pattern writes
+     * the digits 0 to 9 whatever language the device is set to; adding {@code localizedBy} would
+     * write a phone set to Arabic's own digits instead (both seen in jshell, Java 17).
+     */
+    private static final DateTimeFormatter SAVE_NAME_STAMP =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH-mm");
+
+    /**
+     * The file name Save suggests: {@code room_inventory 2026-11-21 16-07.json}, from the date and
+     * time Save was pressed.
+     *
+     * <p><b>Why a date, when the original web app suggested plain {@code room_inventory.json}:</b>
+     * the original's Save was a browser download, and the browser numbered a repeat itself, up to
+     * {@code (100)} in Chrome. On a phone, Save goes through Android's file picker, which numbers a
+     * taken name too but gives up after {@code (32)} and shows "Failed to save document" (seen on
+     * Android 10 and 16, 2026-11-21, with a Downloads folder the web app had filled). The app cannot
+     * choose a free number itself, because the picker does not let it see the folder. A name with
+     * the minute in it is free unless two saves land in the same minute, and then the picker
+     * numbers the second one, {@code room_inventory 2026-11-21 16-07 (1).json}. The desktop's file
+     * dialog asks before replacing a file of the same name.
+     *
+     * <p>Every save is still a new file, as it was in the web app; the name is the only change.
+     * The file's contents and how it loads are untouched.
+     *
+     * @param when the local date and time to name the file after; the caller passes "now"
+     */
+    public static String suggestedFileName(LocalDateTime when) {
+        return "room_inventory " + when.format(SAVE_NAME_STAMP) + ".json";
+    }
+
+    /**
      * Serializes state to the exact text the HTML app writes: the same nine keys in the same
      * order, two-space indentation, and <b>no trailing newline</b> (the original builds the
      * file from {@code JSON.stringify} output verbatim).
@@ -374,6 +431,15 @@ public final class SaveFormat {
         out.append("  \"metricMode\": ").append(state.metricMode).append(",\n");
         // Only the current name is ever written, never the legacy floorCollision.
         out.append("  \"layerCollision\": ").append(state.layerCollision).append(",\n");
+        // Written only when set, so a room that never uses them saves byte for byte as before.
+        if (state.conformTolerance_in != 0) {
+            out.append("  \"conformTolerance_in\": ")
+                    .append(Json.writeNumber(state.conformTolerance_in)).append(",\n");
+        }
+        if (!state.conformIdFilter.isEmpty()) {
+            out.append("  \"conformIdFilter\": ").append(Json.writeString(state.conformIdFilter))
+                    .append(",\n");
+        }
 
         if (state.presets.isEmpty()) {
             out.append("  \"presets\": []\n");
@@ -391,9 +457,17 @@ public final class SaveFormat {
                             .append(",\n");
                     out.append("      \"l_in\": ").append(Json.writeNumber(preset.l_in))
                             .append(",\n");
-                    out.append("      \"h_in\": ").append(Json.writeNumber(preset.h_in))
-                            .append("\n");
-                    out.append("    }");
+                    out.append("      \"h_in\": ").append(Json.writeNumber(preset.h_in));
+                    // Only when there are any, so a room without keywords saves exactly as the
+                    // original would write it.
+                    if (!preset.keywords.isEmpty()) {
+                        out.append(",\n      \"").append(VOICE_KEYWORDS).append("\": [");
+                        for (int k = 0; k < preset.keywords.size(); k++) {
+                            out.append(k == 0 ? "" : ", ").append(Json.writeString(preset.keywords.get(k)));
+                        }
+                        out.append("]");
+                    }
+                    out.append("\n    }");
                 }
                 out.append(i < state.presets.size() - 1 ? ",\n" : "\n");
             }

@@ -93,7 +93,17 @@ public final class Verbose {
          * than complaining that it is unknown; nothing in this half prints for it, and on a desktop
          * it does nothing at all.
          */
-        KEYBOARD("keyboard");
+        KEYBOARD("keyboard"),
+
+        /**
+         * Voice Command's listening lines: once a second while a voice is showing, how many frames
+         * were drawn, how many had something to show and in how many of those the lines moved, how
+         * often the middle line waited for a reading, how often the moment drawn moved on unevenly,
+         * how many frames were missed, the longest gap
+         * between two frames and the longest Voice Command's own work in a frame took; then the same over the whole sentence. See
+         * {@code ListeningMeter}. Numbers only: what was said is never printed.
+         */
+        LISTENING("listening");
 
         /** The word that turns this topic on. */
         public final String word;

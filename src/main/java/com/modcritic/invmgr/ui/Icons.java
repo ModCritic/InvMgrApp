@@ -4,14 +4,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import javafx.geometry.Bounds;
 import javafx.scene.Group;
 import javafx.scene.Node;
 import javafx.scene.paint.Color;
+import javafx.scene.paint.CycleMethod;
+import javafx.scene.paint.RadialGradient;
+import javafx.scene.paint.Stop;
 import javafx.scene.shape.Line;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.shape.SVGPath;
 import javafx.scene.shape.Shape;
 import javafx.scene.shape.StrokeLineCap;
+import javafx.scene.transform.Affine;
+import javafx.scene.transform.NonInvertibleTransformException;
 import javafx.scene.transform.Scale;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -37,7 +43,9 @@ import org.xml.sax.SAXException;
  *
  * <p><b>Only the direct children of the drawing are used.</b> {@code btn-2d.svg} also carries a
  * {@code <clipPath>} tucked inside {@code <defs>}, left over from how it was drawn. It is a
- * definition, not a shape; including it would paint a third square nobody asked for.
+ * definition, not a shape; including it would paint a third square nobody asked for. A definition
+ * is read only when a shape points at it by name, as the microphone's rings point at their
+ * gradients; see {@link #gradientFilled}.
  *
  * <p><b>An icon is measured by its artboard, not by its ink</b>, and it is wrapped in a second
  * group so that the scaling counts toward its measured size. Both of those look like fussy detail
@@ -83,6 +91,17 @@ public final class Icons {
     }
 
     /**
+     * The microphone on the desktop's Voice Command button, beside the Menu button: a white
+     * microphone with a stand, inside two gray rings that fade in toward their outer edges.
+     *
+     * <p>The only icon with gradients: both rings are painted with one, which is why
+     * {@link #gradientFilled} exists.
+     */
+    public static Node microphone(double sizePx) {
+        return load("btn-mic.svg", sizePx);
+    }
+
+    /**
      * Reads one icon and scales it to the size asked for.
      *
      * <p>Fails loudly rather than quietly returning nothing. An icon that silently does not load
@@ -100,7 +119,7 @@ public final class Icons {
                 continue;
             }
             switch (element.getTagName()) {
-                case "path" -> shapes.add(path(element));
+                case "path" -> shapes.add(path(element, document, fileName));
                 case "rect" -> shapes.add(rect(element));
                 case "line" -> shapes.add(line(element));
                 default -> { }
@@ -161,12 +180,154 @@ public final class Icons {
         return Math.max(number(parts[2]), number(parts[3]));
     }
 
-    private static SVGPath path(Element element) {
+    private static Node path(Element element, Document document, String fileName) {
         SVGPath shape = new SVGPath();
         shape.setContent(element.getAttribute("d"));
+        if (property(element, "fill").startsWith("url(")) {
+            return gradientFilled(shape, element, document, fileName);
+        }
         shape.setFill(fillOf(element));
         applyStroke(shape, element);
         return shape;
+    }
+
+    /**
+     * A shape painted with a radial gradient, which is how {@code btn-mic.svg} draws its two rings:
+     * {@code fill:url(#radialGradient15)} names a gradient defined elsewhere in the file.
+     *
+     * <p><b>JavaFX's radial gradients are circles, and these are not.</b> An SVG gradient can carry
+     * a {@code gradientTransform}, a matrix applied to the gradient's own coordinates, and both of
+     * the microphone's turn the circle a quarter turn and stretch it into an ellipse that follows
+     * the ring. A JavaFX {@link RadialGradient} has a center, a radius and a focus, and nothing that
+     * bends it. Painting the circle as it stands would put the fade in the wrong place: at the
+     * left of the outer ring it would already be at full gray, where the drawing has it a little
+     * past halfway.
+     *
+     * <p>So the gradient is painted the way SVG defines it, in its own coordinates. A rectangle is
+     * filled with the plain circular gradient, inside a group that carries the matrix, which bends
+     * the circle into the ellipse; the rectangle is made just big enough to cover the shape once
+     * bent. The shape itself then clips that group to its outline, in the icon's coordinates.
+     *
+     * <p>Only what the file uses is read, and anything else is refused by name rather than drawn
+     * wrong: a radial gradient in the drawing's own units ({@code userSpaceOnUse}), padded past its
+     * last stop, with a {@code matrix(...)} transform or none, its stops either its own or
+     * borrowed from the gradient its {@code xlink:href} names (the microphone's borrow theirs from
+     * two linear gradients, which are never painted themselves).
+     */
+    private static Node gradientFilled(SVGPath outline, Element element, Document document,
+            String fileName) {
+        String stroke = property(element, "stroke");
+        if (!stroke.isEmpty() && !stroke.equals("none")) {
+            throw unsupported(fileName, "a shape with both a gradient fill and an outline");
+        }
+        String fill = property(element, "fill");
+        Element gradient = byId(document, fill.substring(fill.indexOf('#') + 1, fill.lastIndexOf(')')),
+                fileName);
+        if (!gradient.getTagName().equals("radialGradient")) {
+            throw unsupported(fileName, "a " + gradient.getTagName() + " fill");
+        }
+        if (!gradient.getAttribute("gradientUnits").equals("userSpaceOnUse")) {
+            throw unsupported(fileName, "a gradient measured against its shape's own box");
+        }
+        String spread = gradient.getAttribute("spreadMethod");
+        if (!spread.isEmpty() && !spread.equals("pad")) {
+            throw unsupported(fileName, "a gradient that repeats (" + spread + ")");
+        }
+
+        double cx = number(gradient.getAttribute("cx"));
+        double cy = number(gradient.getAttribute("cy"));
+        double r = number(gradient.getAttribute("r"));
+        double fx = gradient.hasAttribute("fx") ? number(gradient.getAttribute("fx")) : cx;
+        double fy = gradient.hasAttribute("fy") ? number(gradient.getAttribute("fy")) : cy;
+        RadialGradient paint = new RadialGradient(Math.toDegrees(Math.atan2(fy - cy, fx - cx)),
+                Math.hypot(fx - cx, fy - cy) / r, cx, cy, r, false, CycleMethod.NO_CYCLE,
+                stopsOf(gradient, document, fileName));
+
+        Affine bend = matrixOf(gradient.getAttribute("gradientTransform"), fileName);
+        Bounds area;
+        try {
+            area = bend.inverseTransform(outline.getBoundsInLocal());
+        } catch (NonInvertibleTransformException e) {
+            throw new IllegalStateException(fileName + " has a gradient flattened to a line", e);
+        }
+        Rectangle painted = new Rectangle(area.getMinX(), area.getMinY(), area.getWidth(),
+                area.getHeight());
+        painted.setFill(paint);
+        Group bent = new Group(painted);
+        bent.getTransforms().add(bend);
+
+        Group shape = new Group(bent);
+        shape.setClip(outline);
+        String opacity = property(element, "fill-opacity");
+        if (!opacity.isEmpty()) {
+            // The shape has no outline, so the fill's opacity is the whole shape's.
+            shape.setOpacity(number(opacity));
+        }
+        return shape;
+    }
+
+    /** A gradient's color stops: its own, or else those of the gradient it borrows them from. */
+    private static List<Stop> stopsOf(Element gradient, Document document, String fileName) {
+        List<Stop> stops = new ArrayList<>();
+        NodeList children = gradient.getElementsByTagName("stop");
+        for (int i = 0; i < children.getLength(); i++) {
+            Element stop = (Element) children.item(i);
+            Color color = Color.web(property(stop, "stop-color"));
+            String opacity = property(stop, "stop-opacity");
+            String offset = property(stop, "offset");
+            stops.add(new Stop(offset.endsWith("%")
+                            ? number(offset.substring(0, offset.length() - 1)) / 100 : number(offset),
+                    opacity.isEmpty() ? color
+                            : Color.color(color.getRed(), color.getGreen(), color.getBlue(),
+                                    number(opacity))));
+        }
+        if (!stops.isEmpty()) {
+            return stops;
+        }
+        String href = gradient.hasAttribute("xlink:href") ? gradient.getAttribute("xlink:href")
+                : gradient.getAttribute("href");
+        if (!href.startsWith("#")) {
+            throw new IllegalStateException(fileName + " has a gradient with no colors");
+        }
+        return stopsOf(byId(document, href.substring(1), fileName), document, fileName);
+    }
+
+    /**
+     * An SVG {@code matrix(a,b,c,d,e,f)}, which takes (x, y) to (a·x + c·y + e, b·x + d·y + f);
+     * nothing at all is no transform.
+     */
+    private static Affine matrixOf(String transform, String fileName) {
+        String text = transform.trim();
+        if (text.isEmpty()) {
+            return new Affine();
+        }
+        if (!text.startsWith("matrix(") || !text.endsWith(")")) {
+            throw unsupported(fileName, "a gradient transform written as " + text);
+        }
+        String[] m = text.substring("matrix(".length(), text.length() - 1).trim().split("[\\s,]+");
+        if (m.length != 6) {
+            throw unsupported(fileName, "a gradient transform written as " + text);
+        }
+        // JavaFX lists a matrix by rows, SVG by columns.
+        return new Affine(number(m[0]), number(m[2]), number(m[4]),
+                number(m[1]), number(m[3]), number(m[5]));
+    }
+
+    /** The element with this {@code id}. The files declare no ids to the parser, so it is a search. */
+    private static Element byId(Document document, String id, String fileName) {
+        NodeList all = document.getElementsByTagName("*");
+        for (int i = 0; i < all.getLength(); i++) {
+            Element element = (Element) all.item(i);
+            if (element.getAttribute("id").equals(id)) {
+                return element;
+            }
+        }
+        throw new IllegalStateException(fileName + " points at #" + id + ", which it does not define");
+    }
+
+    private static IllegalStateException unsupported(String fileName, String what) {
+        return new IllegalStateException(fileName + " uses " + what
+                + ", which Icons does not draw; draw it another way or teach Icons");
     }
 
     private static Rectangle rect(Element element) {

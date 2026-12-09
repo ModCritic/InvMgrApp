@@ -27,15 +27,20 @@ class AppInfoTest {
                 .matcher(pom);
         assertTrue(project.find(), "could not find the project's own version in pom.xml");
         assertEquals(project.group(1).strip(), AppInfo.VERSION);
-        assertEquals("1.0.2", AppInfo.VERSION, "the second update, 2026-11-04");
+        assertEquals("1.1.0", AppInfo.VERSION, "the Voice Command update, set 2026-12-09");
     }
 
     @Test
     @DisplayName("on a phone the policy says uninstalling deletes everything")
     void thePhonePolicy() {
         List<String> policy = AppInfo.privacyPolicy(true, Path.of("/unused"));
-        assertEquals(4, policy.size());
-        assertTrue(policy.get(1).endsWith("Uninstalling the app deletes everything it stored."));
+        assertEquals(6, policy.size());
+        assertTrue(policy.get(0).endsWith("The only permission it asks for is the microphone, and only"
+                + " when you switch on Voice Command."), policy.get(0));
+        assertTrue(policy.get(1).contains("listens only after you tap an empty part of the room three"
+                + " times"), policy.get(1));
+        assertEquals(AppInfo.PLAY_AGE_SIGNAL_POLICY, policy.get(2), "the age signal, after Voice Command");
+        assertTrue(policy.get(3).endsWith("Uninstalling the app deletes everything it stored."));
         assertFalse(String.join(" ", policy).contains("/unused"),
                 "the phone names no folder: Android's is private and deleted with the app");
     }
@@ -45,10 +50,15 @@ class AppInfoTest {
     void theDesktopPolicy() {
         Path folder = Path.of("/home/someone/.local/share/InvMgr");
         List<String> policy = AppInfo.privacyPolicy(false, folder);
-        assertTrue(policy.get(1).endsWith("Deleting the app leaves its saved room in " + folder
-                + "; delete the folder to remove it."), policy.get(1));
+        assertEquals(5, policy.size());
+        assertTrue(policy.get(0).endsWith("It asks for no permissions."), "a desktop asks for nothing");
+        assertTrue(policy.get(1).contains("listens only after you press the microphone button beside"
+                + " Menu"), policy.get(1));
+        assertTrue(policy.get(2).endsWith("Deleting the app leaves its saved room in " + folder
+                + "; delete the folder to remove it."), policy.get(2));
         assertFalse(String.join(" ", policy).contains("Uninstalling"),
                 "the phone's sentence is not true on a desktop");
+        assertFalse(policy.contains(AppInfo.PLAY_AGE_SIGNAL_POLICY), "a desktop never comes from Google Play");
     }
 
     @Test
@@ -56,9 +66,21 @@ class AppInfoTest {
     void theDeveloperAndContact() {
         for (boolean phone : new boolean[] {true, false}) {
             List<String> policy = AppInfo.privacyPolicy(phone, Path.of("/x"));
-            assertEquals("Developer: Asteroid. Contact: contact@asterkazika.com.", policy.get(3));
-            assertEquals(AppInfo.FEEDBACK_POLICY, policy.get(2), "M8: where feedback goes");
+            assertEquals("Developer: Asteroid. Contact: contact@asterkazika.com.", policy.get(policy.size() - 1));
+            assertEquals(AppInfo.FEEDBACK_POLICY, policy.get(policy.size() - 2), "M8: where feedback goes");
             assertTrue(policy.get(0).startsWith("InvMgr collects nothing."));
+        }
+    }
+
+    @Test
+    @DisplayName("the policy's limit on listening is Voice Command's own, and it promises the sound is not saved")
+    void theVoiceCommandParagraph() {
+        for (boolean phone : new boolean[] {true, false}) {
+            String voice = AppInfo.privacyPolicy(phone, Path.of("/x")).get(1);
+            assertTrue(voice.startsWith("Voice Command is off until you switch it on in Settings."), voice);
+            assertTrue(voice.contains("or after " + VoiceCommandSession.LONGEST_MS / 1000 + " seconds."),
+                    "the policy states the limit the code keeps: " + voice);
+            assertTrue(voice.endsWith("goes nowhere else, and is not saved."), voice);
         }
     }
 

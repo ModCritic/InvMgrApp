@@ -1,11 +1,18 @@
 package com.modcritic.invmgr.android;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -22,6 +29,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import java.io.File;
 
 /**
  * The Android side of InvMgr's host layer: the code that starts the app's Java VM on the phone
@@ -156,6 +164,11 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
         ViewGroup group = new FrameLayout(this);
         group.addView(view);
         setContentView(group);
+
+        // The age signal California and Alabama require of apps on Google Play, from 2027. Only
+        // the Play build carries the library; elsewhere this does nothing. Off this thread, and
+        // never shown to the user. See PlayAgeSignal.
+        PlayAgeSignal.requestIfTheLawRequires(this);
         view.setOnApplyWindowInsetsListener((v, insets) -> {
             rehideBarsAfterKeyboard();
             return v.onApplyWindowInsets(insets);
@@ -534,6 +547,7 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
             args.add("-Dinvmgr.verbose=" + verbose);
             java.util.List<String> words = java.util.Arrays.asList(verbose.split(","));
             keyboardLogging = words.contains("keyboard") || words.contains("all");
+            listeningLogging = words.contains("listening") || words.contains("all");
         }
         return args.toArray(new String[0]);
     }
@@ -550,6 +564,14 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
      * see JavaFxInputConnection.lengthOf.
      */
     private static volatile boolean keyboardLogging;
+
+    /**
+     * Whether the listening threads log, once per sentence, how its loudness readings arrived: the
+     * most any reading came after the earliest one implies it should have, and how long the
+     * microphone took to deliver its first sound. Turned on by the verbose word "listening" (or
+     * "all"), which also turns on the app's own frame counts for the listening lines. Numbers only.
+     */
+    private static volatile boolean listeningLogging;
 
     /**
      * The one launch setting a person outside the phone is allowed to choose.
@@ -590,7 +612,7 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
             // "ignoring unknown verbose topic", is what says so. A word listed here that Verbose
             // does not know does reach the app, and the app's own complaint is what says so.
             if (trimmed.equals("all") || trimmed.equals("3d") || trimmed.equals("latency")
-                    || trimmed.equals("keyboard")) {
+                    || trimmed.equals("keyboard") || trimmed.equals("listening")) {
                 kept.append(kept.length() == 0 ? "" : ",").append(trimmed);
             } else {
                 Log.w(TAG, "ignoring unknown verbose topic from the intent: " + trimmed);
@@ -797,9 +819,16 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
     /**
      * Turns one Android key event into the Glass events JavaFX expects.
      *
-     * A key that produces a character sends three events, not two: press, release, and then
-     * typed carrying the character. JavaFX needs all three, and the third is the one that
-     * makes the character appear.
+     * A key that produces a character sends three events, not two: press, typed carrying the
+     * character, then release, the order JavaFX itself uses. Typed is the one that makes the
+     * character appear, and it goes with the press. A held key repeats its press, and so its
+     * character, as it should.
+     *
+     * ⚠ NEVER WITH THE RELEASE. Gboard takes a hardware key's press itself, types its character
+     * as text through the input connection, and lets only the release through, either to
+     * dispatchKeyEvent or as the input connection's sendKeyEvent. Typed with the release, every
+     * such key came out twice: one X typed "xx" on Android 16 with Gboard (2026-11-21). Samsung's
+     * keyboard lets both through and types nothing itself, so there the press alone types it.
      *
      * ⚠ It types every character it is handed, so it must never be handed a copy of text
      * already typed. The only source of such copies is BaseInputConnection's own resend, and
@@ -812,14 +841,14 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
         switch (event.getAction()) {
             case android.view.KeyEvent.ACTION_DOWN:
                 sendKey(GLASS_PRESS, code, code.impl_getChar().toCharArray(), mods);
-                break;
-
-            case android.view.KeyEvent.ACTION_UP:
-                sendKey(GLASS_RELEASE, code, code.impl_getChar().toCharArray(), mods);
                 int unicode = event.getUnicodeChar();
                 if (unicode != 0) {
                     sendTyped(Character.toChars(unicode), mods);
                 }
+                break;
+
+            case android.view.KeyEvent.ACTION_UP:
+                sendKey(GLASS_RELEASE, code, code.impl_getChar().toCharArray(), mods);
                 break;
 
             case android.view.KeyEvent.ACTION_MULTIPLE:
@@ -852,8 +881,12 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
         if (code == android.view.KeyEvent.KEYCODE_BACK && backArrivesAsCallback()) {
             return true;
         }
-        // A real key, from a hardware keyboard or from `adb shell input`. Nothing else has
-        // delivered its character.
+        // A real key, from a hardware keyboard or from `adb shell input`. An on-screen keyboard
+        // that is up may have taken the press and typed its character already, sending only
+        // the release here; a release types nothing, so that one is safe (processKeyEvent).
+        if (keyboardLogging) {
+            Log.v(TAG, "KEY " + JavaFxInputConnection.describe(event));
+        }
         processKeyEvent(event);
         return true;
     }
@@ -928,6 +961,44 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
      * the one above. See setKeyboardType, which is where a restart is genuinely needed.
      */
     private static int connectedInputType = -1;
+
+    /** The IME's live connection, the one the last onCreateInputConnection built; null before any. */
+    private static JavaFxInputConnection connection;
+
+    /**
+     * A finger moved the caret or the selection in one of JavaFX's text boxes
+     * ({@code AndroidBridge.caretMovedByTouch}). If the keyboard was in the middle of a word, it
+     * is told the cursor has moved and nothing is being composed, which is what a real Android
+     * text box tells it when you tap elsewhere. A keyboard that takes the hint ends its word by
+     * calling finishComposingText, which empties {@code mirrored} as at the end of any word.
+     *
+     * <p>Without it, a keyboard that replaces the word in progress (a suggestion, an autocorrect)
+     * sends backspaces for the old word, and JavaFX applies them at the new caret.
+     *
+     * <p>⚠ THIS SIDE DOES NOT END THE WORD ITSELF. If it emptied {@code mirrored} and the keyboard
+     * then ignored the hint and went on composing, its next update would hold the whole word and
+     * all of it would be typed again at the caret. Left to the keyboard, one that ignores the hint
+     * behaves exactly as it did before this existed.
+     *
+     * <p>The reported cursor is 0, which is where this connection's own buffer is once a word
+     * ends, and not where the keyboard last put it, since a keyboard ignores an update that only
+     * repeats the position it expects.
+     */
+    static void caretMovedByTouch() {
+        if (instance == null || ime == null || view == null) {
+            return;
+        }
+        instance.runOnUiThread(() -> {
+            JavaFxInputConnection open = connection;
+            if (open == null || !open.composing()) {
+                return;
+            }
+            if (keyboardLogging) {
+                Log.v(TAG, "IC caret moved by a finger, telling the keyboard");
+            }
+            ime.updateSelection(view, 0, 0, -1, -1);
+        });
+    }
 
     /** JavaFX asks for the keyboard when a text field takes focus. */
     static void showIME() {
@@ -1398,7 +1469,8 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
             if ((inputType & InputType.TYPE_CLASS_NUMBER) != 0) {
                 outAttrs.imeOptions |= EditorInfo.IME_ACTION_NEXT;
             }
-            return new JavaFxInputConnection(this);
+            connection = new JavaFxInputConnection(this);
+            return connection;
         }
     }
 
@@ -1498,6 +1570,11 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
 
         JavaFxInputConnection(View target) {
             super(target, false);
+        }
+
+        /** Is a word being composed: sent to JavaFX, and still the keyboard's to change? */
+        boolean composing() {
+            return !mirrored.isEmpty();
         }
 
         /** One of the superclass's calls that ends by resending its buffer; see resending. */
@@ -1668,7 +1745,9 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
          *
          * <p>See the class comment and {@link #resending}. What is left is the keyboard's
          * own, and it is the only copy: a digit from the number pad, which arrives no other
-         * way, and Backspace and Enter, which are keys rather than text.
+         * way, and Backspace and Enter, which are keys rather than text. Gboard also sends the
+         * release of a hardware key whose press it took and typed as text itself; a release
+         * types nothing (processKeyEvent), so that adds nothing.
          */
         @Override
         public boolean sendKeyEvent(android.view.KeyEvent event) {
@@ -1716,7 +1795,557 @@ public class InvMgrActivity extends Activity implements SurfaceHolder.Callback, 
         }
     }
 
+    // ---- Voice Command ----------------------------------------------------------------
+    //
+    // Voice Command fills Add Item from a spoken sentence. The microphone belongs to this side,
+    // so the recording happens here: a thread reads a tenth of a second of sound at a time and
+    // hands it to the speech recognizer in the app's native library (invmgr_speech.c), which
+    // turns it into words. The app asks for those words the way it asks for the file picker's
+    // answer, and decides from them when the sentence is over.
+
+    /** Android has not been asked for the microphone yet, or the permission was taken back. */
+    static final int MIC_UNKNOWN = 0;
+    /** The microphone may be used. */
+    static final int MIC_GRANTED = 1;
+    /** The user said no. After two refusals Android stops asking and answers no by itself. */
+    static final int MIC_DENIED = 2;
+    /** Android's own dialog is on screen. */
+    static final int MIC_ASKING = 3;
+
+    /** Not listening. */
+    static final int SPEECH_IDLE = 0;
+    /** Listening; the words so far are in speechText. */
+    static final int SPEECH_LISTENING = 1;
+    /** The sentence ended and speechText holds its final words. */
+    static final int SPEECH_DONE = 2;
+    /** The microphone is not allowed. */
+    static final int SPEECH_NO_PERMISSION = 3;
+    /** The recognizer library or its model is not on this phone. */
+    static final int SPEECH_UNAVAILABLE = 4;
+    /** The microphone would not record. */
+    static final int SPEECH_FAILED = 5;
+
+    private static final int REQUEST_MICROPHONE = 3;
+
+    /**
+     * The folder in the APK's assets that holds the recognizer's model. The build stores it
+     * uncompressed and the native side reads it in place; without it, Voice Command reports
+     * SPEECH_UNAVAILABLE.
+     */
+    private static final String MODEL_FOLDER = "moonshine-small-streaming-en";
+
+    /** The rate the recognizer works at. Android does not promise it, so 44.1 kHz is the fallback. */
+    private static final int[] SAMPLE_RATES = {16000, 44100};
+
+    /** How often the words heard so far are read back, in milliseconds. */
+    private static final long WORDS_EVERY_MS = 500;
+
+    /**
+     * How much sound the microphone may hold while the recognizer is busy, in seconds. Reading
+     * the words back took up to 1.74 s on a Galaxy S9 (measured 2026-11-06), and the microphone
+     * must not overflow and drop sound while that happens.
+     */
+    private static final int MICROPHONE_BUFFER_SECONDS = 4;
+
+    /**
+     * A recording played in place of the microphone, so Voice Command can be measured on a test
+     * phone with nobody speaking: 16 kHz mono 16-bit little-endian samples, in a file of this name
+     * in the app's private files folder. Only a debuggable build looks for it, and the file is
+     * deleted as it is read, so it plays once and a later sentence uses the microphone again.
+     * tools/android/listening_frames.py puts it there through run-as, which only a debuggable build
+     * allows either.
+     */
+    private static final String FEED_FILE = "voice-feed.pcm";
+    private static final int FEED_RATE = 16000;
+
+    /*
+     * Written by Android's UI thread and the listening thread, read from the application's, so
+     * volatile. One sentence is listened to at a time.
+     */
+    private static volatile int microphone = MIC_UNKNOWN;
+    private static volatile int speechState = SPEECH_IDLE;
+    private static volatile String speechText = "";
+    private static volatile boolean stopRequested;
+    private static volatile Thread listener;
+
+    /**
+     * When the speaker last stopped, on System.nanoTime's clock, or NO_VOICE_END while someone is
+     * speaking or nobody has yet. Worked out at each reading of the words from the recognizer's own
+     * voice detector, so it is as fresh as the last reading, about a second at worst.
+     */
+    private static volatile long voiceEndedNanos;
+    private static final long NO_VOICE_END = Long.MIN_VALUE;
+    /**
+     * The moment of the last sound the recognizer had been given when the words, and with them
+     * voiceEndedNanos, were last read from it.
+     */
+    private static volatile long voiceCheckedNanos;
+
+    /**
+     * About how much sound one loudness reading covers, in milliseconds: a whole number of samples
+     * near this, so exactly 25 ms at 16 kHz. Short, so the listening lines get a new reading more
+     * often than once a frame and can move every frame.
+     */
+    static final int READING_MS = 25;
+    /** How many readings are kept: the last 0.8 s of sound. */
+    static final int LEVEL_COUNT = 32;
+    /** The level given to silence and to readings before listening started, in dBFS. */
+    static final int SILENT_DB = -90;
+    /** The microphone's readings, oldest first, and how many there have been this sentence. */
+    private static final int[] levels = new int[LEVEL_COUNT];
+    private static long readings;
+    /** How much sound one reading covers exactly, in nanoseconds, at the rate in use. */
+    private static long readingNanos = READING_MS * 1_000_000L;
+    /**
+     * When this sentence's sound began, on System.nanoTime's clock: the earliest moment any reading
+     * so far implies, from when it arrived less the sound it and those before it cover. A reading
+     * arrives a little after its sound and never before it, so the earliest is the truest; a
+     * microphone that is slow to start, or a reading held up, only makes a reading look later.
+     * Long.MAX_VALUE before the first reading.
+     */
+    private static long soundStartedNanos = Long.MAX_VALUE;
+    /** The latest moment any reading so far implies the sound began; for listeningLogging. */
+    private static long latestStartNanos = Long.MIN_VALUE;
+    private static final Object levelLock = new Object();
+    /** Marks the end of the sound handed from the microphone thread to the recognizer's. */
+    private static final short[] END_OF_SOUND = new short[0];
+
+    /**
+     * Whether the microphone may be used right now. Asked fresh each time: the user can take the
+     * permission back in Android's settings, and "Only this time" lapses by itself. Before
+     * Android 6 every permission was granted at install.
+     */
+    private static boolean microphoneAllowed() {
+        return android.os.Build.VERSION.SDK_INT < 23
+                || instance.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Where asking for the microphone has got to. One of the MIC_ constants. */
+    static int microphoneState() {
+        if (microphoneAllowed()) {
+            return MIC_GRANTED;
+        }
+        return microphone == MIC_GRANTED ? MIC_UNKNOWN : microphone;
+    }
+
+    /**
+     * Whether the speech recognizer's library opens on this phone: 1 if it does, 0 if not. The app
+     * asks when Voice Command is switched on, before it asks Android for the microphone, so a phone
+     * the recognizer cannot run on is never asked for it. A library built for a newer Android than
+     * the phone's does not open, and says why in Android's log. Only the library is opened, which
+     * takes a moment the first time; the model waits for the first sentence. 1 rather than 0 means
+     * yes because the app's side of the bridge reads 0 from a call that failed.
+     */
+    static int recognizerLoads() {
+        return nativeSpeechLibrary() == 0 ? 1 : 0;
+    }
+
+    /** Shows Android's own "allow InvMgr to record audio?" dialog, unless it is already allowed. */
+    static void requestMicrophone() {
+        if (microphoneAllowed()) {
+            microphone = MIC_GRANTED;
+            return;
+        }
+        microphone = MIC_ASKING;
+        instance.runOnUiThread(() -> {
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                instance.requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQUEST_MICROPHONE);
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_MICROPHONE) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            microphone = granted ? MIC_GRANTED : MIC_DENIED;
+        }
+    }
+
+    /** Starts listening for a sentence. Does nothing while one is still being listened to. */
+    static void startListening() {
+        if (listener != null) {
+            return;
+        }
+        if (!microphoneAllowed()) {
+            speechState = SPEECH_NO_PERMISSION;
+            return;
+        }
+        stopRequested = false;
+        speechText = "";
+        voiceEndedNanos = NO_VOICE_END;
+        voiceCheckedNanos = 0;
+        synchronized (levelLock) {
+            java.util.Arrays.fill(levels, SILENT_DB);
+            readings = 0;
+            soundStartedNanos = Long.MAX_VALUE;
+            latestStartNanos = Long.MIN_VALUE;
+        }
+        speechState = SPEECH_LISTENING;
+        android.content.res.AssetManager assets = instance.getAssets();
+        Thread thread = new Thread(() -> listen(assets), "InvMgr Voice Command");
+        listener = thread;
+        thread.start();
+    }
+
+    /** Ends the sentence; its final words arrive in speechText with SPEECH_DONE. */
+    static void stopListening() {
+        stopRequested = true;
+    }
+
+    /** Where listening has got to. One of the SPEECH_ constants. */
+    static int speechState() {
+        return speechState;
+    }
+
+    /** The words heard so far, or the final ones once listening is done. */
+    static String speechText() {
+        return speechText;
+    }
+
+    /**
+     * How loud the microphone has been lately, and when. Three numbers, then the readings:
+     * how many microseconds of sound one reading covers, how many readings this sentence has had,
+     * how many microseconds have passed since its sound began, and then the last LEVEL_COUNT
+     * readings, oldest first, in decibels below full scale (0 is the loudest a recording can be,
+     * and quiet rooms sit around -60). The timing is what lets the app place each reading in time
+     * and move the listening lines smoothly between them.
+     */
+    static int[] audioLevels() {
+        synchronized (levelLock) {
+            int[] answer = new int[3 + LEVEL_COUNT];
+            answer[0] = (int) (readingNanos / 1000);
+            answer[1] = (int) Math.min(Integer.MAX_VALUE, readings);
+            answer[2] = readings == 0
+                    ? 0 : (int) Math.min(Integer.MAX_VALUE, (System.nanoTime() - soundStartedNanos) / 1000);
+            System.arraycopy(levels, 0, answer, 3, LEVEL_COUNT);
+            return answer;
+        }
+    }
+
+    /** Adds the loudness of {@code count} samples from {@code from}, as one reading. */
+    private static void addLevel(short[] samples, int from, int count) {
+        double sum = 0;
+        for (int i = from; i < from + count; i++) {
+            sum += (double) samples[i] * samples[i];
+        }
+        double rms = count > 0 ? Math.sqrt(sum / count) : 0;
+        int db = rms <= 0 ? SILENT_DB : (int) Math.max(SILENT_DB, Math.round(20 * Math.log10(rms / 32768)));
+        long now = System.nanoTime();
+        synchronized (levelLock) {
+            System.arraycopy(levels, 1, levels, 0, LEVEL_COUNT - 1);
+            levels[LEVEL_COUNT - 1] = db;
+            readings++;
+            soundStartedNanos = Math.min(soundStartedNanos, now - readings * readingNanos);
+            latestStartNanos = Math.max(latestStartNanos, now - readings * readingNanos);
+        }
+    }
+
+    /**
+     * How long the speaker had been quiet in the sound the recognizer had been given when it was
+     * last asked, in milliseconds, or -1 while speaking or before. Not up to now: in between, they
+     * may have started talking again without anyone knowing yet, and counting that as quiet
+     * stopped a sentence just as "ID" was being said (a phone recording, 2026-11-21). Not up to
+     * when the reading finished either: on this phone a reading of the words takes about 0.6 s,
+     * the sound of that time is not in it, and counted to its end, 0.33 s of quiet passed for
+     * 1.03 s and lost an ID the same day. The two times are read in the opposite order to how they
+     * are written, so a reading caught halfway through can only make the quiet look shorter.
+     */
+    static int millisSinceVoice() {
+        long checked = voiceCheckedNanos;
+        long ended = voiceEndedNanos;
+        return ended == NO_VOICE_END
+                ? -1 : (int) Math.max(0, Math.min(Integer.MAX_VALUE, (checked - ended) / 1_000_000));
+    }
+
+    /**
+     * The listening thread: records until asked to stop, measures each READING_MS of sound for the
+     * listening lines, and hands the sound to the recognizer's own thread (recognize). The
+     * recognizer is kept off this thread because reading the words back can take over a second,
+     * and the lines would freeze for that long if the microphone waited on it.
+     *
+     * <p>The microphone opens first, and the recognizer's thread loads the speech model, so what is
+     * said while the model loads waits in the queue rather than going unrecorded. The listening
+     * lines are up from the press, and the first load after a launch takes seconds.
+     */
+    private static void listen(android.content.res.AssetManager assets) {
+        AudioRecord recorder = null;
+        Thread recognizer = null;
+        java.util.concurrent.LinkedBlockingQueue<short[]> sound = new java.util.concurrent.LinkedBlockingQueue<>();
+        long pressedNanos = System.nanoTime();
+        long pressedMillis = SystemClock.uptimeMillis();
+        try {
+            short[] feed = takeFeed();
+            int rate = 0;
+            if (feed != null) {
+                rate = FEED_RATE;
+            } else {
+                for (int candidate : SAMPLE_RATES) {
+                    recorder = openMicrophone(candidate);
+                    if (recorder != null) {
+                        rate = candidate;
+                        break;
+                    }
+                }
+                if (recorder == null) {
+                    Log.e(TAG, "Voice Command: the microphone would not open at any supported rate");
+                    speechState = SPEECH_FAILED;
+                    return;
+                }
+                recorder.startRecording();
+            }
+            int pieceLength = rate * READING_MS / 1000;
+            synchronized (levelLock) {
+                readingNanos = pieceLength * 1_000_000_000L / rate;
+            }
+            // The test recording plays as if someone began speaking at the press, so whatever a
+            // real microphone would have missed before it was recording is skipped here too.
+            long recorded = feed == null ? 0 : (SystemClock.uptimeMillis() - pressedMillis) * rate / 1000;
+            long feedStarted = pressedMillis;
+            long recordingStartedNanos = System.nanoTime();
+            int recognizerRate = rate;
+            boolean testRecording = feed != null;
+            recognizer = new Thread(() -> recognize(assets, sound, recognizerRate, pressedNanos,
+                    recordingStartedNanos, testRecording), "InvMgr Voice Command recognizer");
+            recognizer.start();
+            while (!stopRequested) {
+                short[] piece = new short[pieceLength];
+                int read = feed != null
+                        ? playFeed(feed, recorded, piece, rate, feedStarted)
+                        : recorder.read(piece, 0, piece.length);
+                if (read < 0) {
+                    Log.e(TAG, "Voice Command: the microphone stopped with error " + read);
+                    speechState = SPEECH_FAILED;
+                    break;
+                }
+                if (read == 0) {
+                    continue;
+                }
+                recorded += read;
+                addLevel(piece, 0, read);
+                sound.add(read == pieceLength ? piece : java.util.Arrays.copyOf(piece, read));
+            }
+            if (listeningLogging) {
+                synchronized (levelLock) {
+                    if (readings > 0) {
+                        Log.i(TAG, String.format(java.util.Locale.ROOT,
+                                "Voice Command: %d readings, the latest %.1f ms after the earliest; first sound %.1f ms after recording started",
+                                readings, (latestStartNanos - soundStartedNanos) / 1e6,
+                                (soundStartedNanos - recordingStartedNanos) / 1e6));
+                    }
+                }
+            }
+        } catch (SecurityException e) {
+            // The permission was taken back after the check above.
+            Log.e(TAG, "Voice Command: the microphone is no longer allowed: " + e.getMessage());
+            speechState = SPEECH_NO_PERMISSION;
+        } finally {
+            if (recorder != null) {
+                if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    recorder.stop();
+                }
+                recorder.release();
+            }
+            if (recognizer != null) {
+                sound.add(END_OF_SOUND);
+                joinUninterruptibly(recognizer);
+            }
+            String last = nativeSpeechFinish();
+            if (last != null) {
+                speechText = last;
+            }
+            if (speechState == SPEECH_LISTENING) {
+                speechState = SPEECH_DONE;
+            }
+            listener = null;
+        }
+    }
+
+    /**
+     * The recognizer's thread: loads the speech model the first time, then feeds Moonshine the sound
+     * the microphone thread hands over, in pieces of a tenth of a second as it always had them, and
+     * every WORDS_EVERY_MS reads back the words so far and when the voice last stopped, which
+     * soundStartedNanos turns from "this far into the sound" into a moment. Ends at END_OF_SOUND,
+     * having fed everything before it. A model that will not load ends the sentence as unavailable.
+     *
+     * <p>When the sound is a test recording from FEED_FILE, each reading of the words also goes to
+     * Android's log, with how far into the sentence it came, so a test can see what the recognizer
+     * wrote on the phone and when. Never for the microphone: Android's log keeps what it is given,
+     * and a person's words do not belong there.
+     */
+    private static void recognize(android.content.res.AssetManager assets,
+            java.util.concurrent.BlockingQueue<short[]> sound, int rate, long pressedNanos, long recordingNanos,
+            boolean testRecording) {
+        if (nativeSpeechOpen(assets, MODEL_FOLDER) != 0 || nativeSpeechStart() != 0) {
+            speechState = SPEECH_UNAVAILABLE;
+            stopRequested = true;
+            return;
+        }
+        Log.i(TAG, "Voice Command: recording " + (recordingNanos - pressedNanos) / 1_000_000
+                + " ms after the press, the speech model ready after " + (System.nanoTime() - pressedNanos) / 1_000_000 + " ms");
+        short[] batch = new short[rate / 10];
+        int filled = 0;
+        long fed = 0;
+        long nextWords = SystemClock.uptimeMillis() + WORDS_EVERY_MS;
+        while (true) {
+            short[] piece = takeUninterruptibly(sound);
+            if (piece == END_OF_SOUND) {
+                break;
+            }
+            int from = 0;
+            while (from < piece.length) {
+                int count = Math.min(piece.length - from, batch.length - filled);
+                System.arraycopy(piece, from, batch, filled, count);
+                filled += count;
+                from += count;
+                if (filled == batch.length) {
+                    nativeSpeechAudio(batch, filled, rate);
+                    fed += filled;
+                    filled = 0;
+                }
+            }
+            if (SystemClock.uptimeMillis() >= nextWords) {
+                long heardUpTo = fed;
+                String words = nativeSpeechText();
+                if (words != null) {
+                    speechText = words;
+                }
+                float ended = nativeSpeechVoiceEnd();
+                long started;
+                synchronized (levelLock) {
+                    started = soundStartedNanos;
+                }
+                // Both on the sound's own clock: Moonshine counts its voice end from the first
+                // sound it was given, and the words cover what it had been given so far.
+                voiceEndedNanos = ended < 0 ? NO_VOICE_END : started + (long) (ended * 1e9);
+                voiceCheckedNanos = started + heardUpTo * 1_000_000_000L / rate;
+                if (testRecording) {
+                    Log.i(TAG, String.format(java.util.Locale.ROOT,
+                            "Voice Command: test recording, %.1f s after the press, %.2f s of sound in, voice ended at %.2f s: %s",
+                            (System.nanoTime() - pressedNanos) / 1e9, heardUpTo / (double) rate, ended,
+                            words == null ? "(no words)" : words.replace('\n', '|')));
+                }
+                nextWords = SystemClock.uptimeMillis() + WORDS_EVERY_MS;
+            }
+        }
+        if (filled > 0) {
+            nativeSpeechAudio(batch, filled, rate);
+        }
+    }
+
+    /** The next piece of sound, waiting through any interrupt, which is passed on afterwards. */
+    private static short[] takeUninterruptibly(java.util.concurrent.BlockingQueue<short[]> queue) {
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    return queue.take();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** Waits for a thread to end, through any interrupt, which is passed on afterwards. */
+    private static void joinUninterruptibly(Thread thread) {
+        boolean interrupted = false;
+        while (thread.isAlive()) {
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * The recording waiting in {@link #FEED_FILE}, which this deletes, or null: always null on a
+     * build that is not debuggable, and when there is no such file.
+     */
+    private static short[] takeFeed() {
+        if ((instance.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+            return null;
+        }
+        File file = new File(instance.getFilesDir(), FEED_FILE);
+        if (!file.isFile()) {
+            return null;
+        }
+        try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.FileInputStream(file))) {
+            byte[] bytes = new byte[(int) file.length()];
+            in.readFully(bytes);
+            short[] samples = new short[bytes.length / 2];
+            java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples);
+            Log.i(TAG, "Voice Command: playing " + FEED_FILE + " in place of the microphone, "
+                    + samples.length + " samples");
+            return samples;
+        } catch (java.io.IOException e) {
+            Log.e(TAG, "Voice Command: could not read " + FEED_FILE + ": " + e.getMessage());
+            return null;
+        } finally {
+            if (!file.delete()) {
+                Log.e(TAG, "Voice Command: could not delete " + FEED_FILE);
+            }
+        }
+    }
+
+    /**
+     * Fills {@code piece} from the recording at {@code position}, silence past its end, after
+     * waiting until that much sound would have reached a real microphone since {@code started}, so
+     * the recording arrives at the same pace. Returns the samples given, like AudioRecord.read.
+     */
+    private static int playFeed(short[] feed, long position, short[] piece, int rate, long started) {
+        long due = started + (position + piece.length) * 1000 / rate;
+        long wait = due - SystemClock.uptimeMillis();
+        if (wait > 0) {
+            SystemClock.sleep(wait);
+        }
+        for (int i = 0; i < piece.length; i++) {
+            long at = position + i;
+            piece[i] = at < feed.length ? feed[(int) at] : 0;
+        }
+        return piece.length;
+    }
+
+    /** The microphone at one sample rate, mono, 16-bit, or null if this phone will not do that. */
+    private static AudioRecord openMicrophone(int rate) {
+        int minimum = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (minimum <= 0) {
+            return null;
+        }
+        int bytes = Math.max(minimum, rate * 2 * MICROPHONE_BUFFER_SECONDS);
+        AudioRecord recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bytes);
+        if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+            recorder.release();
+            return null;
+        }
+        return recorder;
+    }
+
     // ---- The native half --------------------------------------------------------------
+
+    private static native int nativeSpeechLibrary();
+
+    private static native int nativeSpeechOpen(android.content.res.AssetManager assets, String folder);
+
+    private static native int nativeSpeechStart();
+
+    private static native int nativeSpeechAudio(short[] pcm, int count, int sampleRate);
+
+    private static native String nativeSpeechText();
+
+    private static native float nativeSpeechVoiceEnd();
+
+    private static native String nativeSpeechFinish();
 
     private native void nativeStartApp(String[] args);
 

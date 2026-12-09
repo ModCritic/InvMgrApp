@@ -40,6 +40,80 @@ class SettingsFileTest {
     }
 
     @Test
+    @DisplayName("the desktop's input device is the system default until one is chosen, and comes back whole")
+    void voiceInput() throws IOException {
+        assertEquals("", new SettingsFile.Settings().voiceInput, "blank means the system's default");
+        assertEquals("", file().load().voiceInput, "and so does a file with no such line");
+        SettingsFile.Settings settings = new SettingsFile.Settings();
+        settings.voiceInput = "Microphone (USB Audio Device) = left";
+        file().save(settings);
+        assertEquals("Microphone (USB Audio Device) = left", file().load().voiceInput,
+                "an equals sign in the name is part of the name");
+
+        settings.voiceInput = "two\nlines";
+        file().save(settings);
+        SettingsFile.Settings back = file().load();
+        assertEquals("two lines", back.voiceInput, "a line break cannot end the line early");
+        assertFalse(back.voiceCommand, "or spill into the next setting");
+    }
+
+    @Test
+    @DisplayName("Voice Command is off until switched on, and each setting keeps its own value")
+    void voiceCommand() throws IOException {
+        assertFalse(new SettingsFile.Settings().voiceCommand, "off by default");
+        SettingsFile.Settings settings = new SettingsFile.Settings();
+        settings.voiceCommand = true;
+        file().save(settings);
+        SettingsFile.Settings back = file().load();
+        assertTrue(back.voiceCommand);
+        assertFalse(back.hideSystemBars, "switching Voice Command on leaves the bars alone");
+
+        List<String> problems = new ArrayList<>();
+        SettingsFile.Settings odd = SettingsFile.parse("voiceCommand=maybe\nhideSystemBars=true", problems::add);
+        assertFalse(odd.voiceCommand, "a value that makes no sense keeps the default");
+        assertTrue(odd.hideSystemBars);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).startsWith("voiceCommand"), problems.toString());
+    }
+
+    @Test
+    @DisplayName("inverted look and pan is on until switched off, including for a file from before it existed")
+    void invertLookAndPan() throws IOException {
+        assertTrue(new SettingsFile.Settings().invertLookAndPan, "on by default");
+        assertTrue(file().load().invertLookAndPan, "with no file at all");
+        Files.writeString(dir.resolve(SettingsFile.FILE_NAME),
+                "hideSystemBars=true\nvoiceCommand=false\nvoiceInput=\n");
+        SettingsFile.Settings older = file().load();
+        assertTrue(older.invertLookAndPan, "a file written before the setting existed loads inverted");
+        assertTrue(older.hideSystemBars, "and keeps what it does say");
+
+        older.invertLookAndPan = false;
+        file().save(older);
+        SettingsFile.Settings back = file().load();
+        assertFalse(back.invertLookAndPan, "switched off, it stays off");
+        assertTrue(back.hideSystemBars, "and leaves the bars alone");
+
+        List<String> problems = new ArrayList<>();
+        assertTrue(SettingsFile.parse("invertLookAndPan=sideways", problems::add).invertLookAndPan,
+                "a value that makes no sense keeps the default, which is on");
+        assertEquals(1, problems.size(), problems.toString());
+    }
+
+    @Test
+    @DisplayName("no touch has been seen until one is, and once one has, the file says so")
+    void touchscreenSeen() throws IOException {
+        assertFalse(new SettingsFile.Settings().touchscreenSeen, "off by default");
+        SettingsFile.Settings settings = new SettingsFile.Settings();
+        settings.touchscreenSeen = true;
+        file().save(settings);
+        SettingsFile.Settings back = file().load();
+        assertTrue(back.touchscreenSeen);
+        assertTrue(back.invertLookAndPan, "seeing a touch leaves the inversion alone");
+        assertTrue(Files.readString(dir.resolve(SettingsFile.FILE_NAME))
+                .contains("\ntouchscreenSeen=true\n"), "one line of its own");
+    }
+
+    @Test
     @DisplayName("it sits beside the autosave, in the folder the app already uses")
     void itLivesBesideTheAutosave() throws IOException {
         file().save(new SettingsFile.Settings());

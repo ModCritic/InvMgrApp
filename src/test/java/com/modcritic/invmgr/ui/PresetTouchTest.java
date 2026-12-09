@@ -42,6 +42,7 @@ class PresetTouchTest extends ApplicationTest {
     private boolean answer = true;
     private Preset applied;
     private int defined = -1;
+    private int edited = -1;
 
     @Override
     public void start(Stage stage) {
@@ -55,6 +56,7 @@ class PresetTouchTest extends ApplicationTest {
         });
         slots.setOnApply(preset -> applied = preset);
         slots.setOnDefine(index -> defined = index);
+        slots.setOnEdit((index, preset) -> edited = index);
 
         stage.setScene(new Scene(new StackPane(slots), 800, 400));
         // Pinned: TestFX reuses one stage across the whole run.
@@ -140,6 +142,40 @@ class PresetTouchTest extends ApplicationTest {
         assertEquals("AB", applied.name);
         assertNull(asked, "and must not ask about deleting anything");
         assertNull(ringOver(slot), "the ring goes as soon as the finger does");
+    }
+
+    @Test
+    @DisplayName("a double tap on a filled slot opens it to change")
+    void aDoubleTapOpensThePreset() {
+        Button slot = slots.slotButton(0);
+        touch(slot, TouchEvent.TOUCH_PRESSED, 10, 10);
+        touch(slot, TouchEvent.TOUCH_RELEASED, 10, 10);
+        assertEquals(-1, edited, "one tap only uses it");
+        touch(slot, TouchEvent.TOUCH_PRESSED, 10, 10);
+        touch(slot, TouchEvent.TOUCH_RELEASED, 10, 10);
+        assertEquals(0, edited);
+        assertNull(asked, "and asks about nothing");
+    }
+
+    @Test
+    @DisplayName("a double tap on an empty slot still offers to define one")
+    void aDoubleTapOnAnEmptySlotDefinesIt() {
+        Button empty = slots.slotButton(1);
+        touch(empty, TouchEvent.TOUCH_PRESSED, 10, 10);
+        touch(empty, TouchEvent.TOUCH_RELEASED, 10, 10);
+        touch(empty, TouchEvent.TOUCH_PRESSED, 10, 10);
+        touch(empty, TouchEvent.TOUCH_RELEASED, 10, 10);
+        assertEquals(1, defined);
+        assertEquals(-1, edited, "there is nothing in it to change");
+    }
+
+    @Test
+    @DisplayName("a double click on a filled slot opens it on the desktop")
+    void aDoubleClickOpensThePreset() {
+        doubleClickOn(slots.slotButton(0), MouseButton.PRIMARY);
+        WaitForAsyncUtils.waitForFxEvents();
+        assertEquals(0, edited);
+        assertEquals("AB", applied.name, "the first click used it, which does no harm");
     }
 
     @Test

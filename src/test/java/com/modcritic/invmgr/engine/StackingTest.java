@@ -1,6 +1,7 @@
 package com.modcritic.invmgr.engine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.modcritic.invmgr.model.AppState;
 import com.modcritic.invmgr.model.Item;
@@ -135,6 +136,107 @@ class StackingTest {
 
         assertEquals(0, low.baseHeight_in, "the box on the floor stays on the floor");
         assertEquals(20, high.baseHeight_in, "the box above it still rests on its top");
+    }
+
+    @Test
+    @DisplayName("settling hands out drag orders lowest box first, so the next restack agrees")
+    void settleRenumbersDragOrderLowestFirst() {
+        AppState state = room();
+        // A tower whose drag orders run the wrong way: the top box was dragged first.
+        Item bottom = box("bottom", 3, 24, 24, 96, 96, 12);
+        Item middle = box("middle", 2, 24, 24, 96, 96, 12);
+        middle.baseHeight_in = 12;
+        Item top = box("top", 1, 24, 24, 96, 96, 12);
+        top.baseHeight_in = 24;
+        state.items.add(top);
+        state.items.add(middle);
+        state.items.add(bottom);
+        state.dragOrderCounter = 3;
+
+        Stacking.settleAllBaseHeights(state);
+
+        assertTrue(bottom.dragOrder < middle.dragOrder && middle.dragOrder < top.dragOrder,
+                "drag order follows height: " + bottom.dragOrder + ", " + middle.dragOrder + ", "
+                        + top.dragOrder);
+        Stacking.recomputeAllBaseHeights(state);
+        assertEquals(0, bottom.baseHeight_in);
+        assertEquals(12, middle.baseHeight_in);
+        assertEquals(24, top.baseHeight_in, "a restack keeps the tower the right way up");
+    }
+
+    @Test
+    @DisplayName("settled drag orders start above every drag order in the room, ghosts included")
+    void settledDragOrdersStartAboveEveryOther() {
+        AppState state = room();
+        // A file from before the counter was saved: the counter loads as 0 while the boxes
+        // carry drag orders from their serials. b rests on a but has the lower drag order, so
+        // the numbers have to change.
+        Item a = box("a", 8, 24, 24, 96, 96, 12);
+        Item b = box("b", 7, 24, 24, 96, 96, 12);
+        b.baseHeight_in = 12;
+        Item ghost = box("ghost", 9, 24, 24, 700, 700, 12);
+        ghost.planned = true;
+        state.items.add(a);
+        state.items.add(b);
+        state.items.add(ghost);
+
+        Stacking.settleAllBaseHeights(state);
+
+        assertEquals(10, a.dragOrder);
+        assertEquals(11, b.dragOrder);
+        assertEquals(9, ghost.dragOrder, "a ghost is not in the room, so it keeps its number");
+        assertEquals(11, state.dragOrderCounter, "the next drag lands above every settled box");
+    }
+
+    @Test
+    @DisplayName("settling leaves drag order alone when it already agrees with the heights")
+    void settleKeepsAgreeingDragOrders() {
+        AppState state = room();
+        Item lower = box("lower", 4, 24, 24, 96, 96, 12);
+        Item upper = box("upper", 6, 24, 24, 96, 96, 12);
+        upper.baseHeight_in = 12;
+        Item apart = box("apart", 2, 24, 24, 700, 700, 12);
+        state.items.add(upper);
+        state.items.add(apart);
+        state.items.add(lower);
+        state.dragOrderCounter = 6;
+
+        Stacking.settleAllBaseHeights(state);
+
+        assertEquals(4, lower.dragOrder);
+        assertEquals(6, upper.dragOrder);
+        assertEquals(2, apart.dragOrder, "not one number changes");
+        assertEquals(6, state.dragOrderCounter);
+    }
+
+    @Test
+    @DisplayName("settling keeps the old drag order wherever the heights don't decide it")
+    void settleKeepsTheOldOrderWhereItCan() {
+        AppState state = room();
+        // A two-box stack whose upper box hangs 2 px over a short box pushed under it with
+        // Layer Collision on, and three boxes on the floor elsewhere.
+        Item bottom = box("bottom", 1, 24, 24, 96, 96, 12);
+        Item overhang = box("overhang", 2, 24, 24, 96, 98, 12);
+        overhang.baseHeight_in = 12;
+        Item pushed = box("pushed", 5, 18, 18, 100, 288, 10);
+        Item p = box("p", 3, 12, 12, 800, 100, 12);
+        Item q = box("q", 4, 12, 12, 1000, 100, 12);
+        Item r = box("r", 6, 12, 12, 1200, 100, 12);
+        // Listed out of order, so an order taken from the list would show.
+        for (Item item : new Item[] {r, q, p, bottom, overhang, pushed}) {
+            state.items.add(item);
+        }
+        state.dragOrderCounter = 6;
+
+        Stacking.settleAllBaseHeights(state);
+
+        assertTrue(pushed.dragOrder < overhang.dragOrder, "the pushed box goes under, in order too");
+        assertTrue(bottom.dragOrder < overhang.dragOrder);
+        assertTrue(p.dragOrder < q.dragOrder && q.dragOrder < r.dragOrder,
+                "boxes the heights say nothing about keep their old order");
+        assertTrue(overhang.dragOrder < r.dragOrder, "and the last one moved is still the last");
+        Stacking.recomputeAllBaseHeights(state);
+        assertEquals(0, pushed.baseHeight_in, "so the next restack leaves the pushed box down");
     }
 
     @Test

@@ -28,7 +28,9 @@
 # Takes every undefined symbol in the linked library and subtracts everything the phone
 # will actually have: the NDK's system libraries for our target API, and libfreetype, which
 # ships in the APK beside us. Anything still standing is a symbol nobody will provide, and
-# the script exits 1 naming it.
+# the script exits 1 naming it. Part two compares the names the runtime looks up by name
+# with a build known to run; part three checks the speech libraries the same way as part one,
+# and that every library has the lookup table Android 5 reads.
 #
 #   ./tools/android/check-undefined-symbols.sh
 #   ./tools/android/check-undefined-symbols.sh path/to/some.so
@@ -87,23 +89,10 @@ sort -u "$tmp/provided.txt" -o "$tmp/provided.txt"
 # Android's linker matches on the bare name, so strip any @VERSION suffix before comparing.
 nm -D -u "$LIB" 2>/dev/null | awk '{print $NF}' | sed 's/@.*//' | sort -u > "$tmp/needed.txt"
 
-# Known good, and not guesses.
-#
-# The NDK stubs describe API 21, which is this app's minSdk, while the phone runs something
-# far newer and its libc exports more than the stubs admit to. These three are referenced by
-# the library of an earlier build, made with Gluon's host code, as well, and that build loaded
-# and ran on the user's device, which is the evidence for letting them through. Check any
-# addition the same way before adding it:
-#
-#     nm -D -u <a known-good libsubstrate.so> | grep <symbol>
-cat > "$tmp/known.txt" <<'KNOWN'
-getgrgid_r
-stderr
-stdout
-KNOWN
-sort -u "$tmp/known.txt" -o "$tmp/known.txt"
-
-comm -23 "$tmp/needed.txt" "$tmp/provided.txt" | comm -23 - "$tmp/known.txt" > "$tmp/missing.txt"
+# No name is let through. Until 2026-11-21 three were (getgrgid_r, stdout and stderr), on the
+# grounds that a build needing them ran on a phone with Android 10; but Android 5 and 6 lack
+# them, and the app then stopped at launch there. native/invmgr_libc.c defines them now.
+comm -23 "$tmp/needed.txt" "$tmp/provided.txt" > "$tmp/missing.txt"
 
 count=$(wc -l < "$tmp/missing.txt")
 echo "library:   $LIB"
@@ -156,15 +145,70 @@ else
     echo "           Set REFERENCE_APK to the last build known to run on hardware."
 fi
 
-if [ "$count" -eq 0 ]; then
-    echo
-    echo "OK: every undefined symbol is provided, and no runtime entry point is missing."
-    exit 0
+# ---------------------------------------------------------------------------------------
+# Part three: the table Android 5 reads, and the speech libraries.
+#
+# Android 5 finds a library's names through one table only, DT_HASH. A library that carries
+# only the newer DT_GNU_HASH does not open there at all ("empty/missing DT_HASH"). The NDK
+# writes both when it builds for Android 5.0, which is the app's minSdk.
+#
+# The APK also carries libraries the app opens itself while it runs, from src/android/jniLibs:
+# Voice Command's speech recognizer and the ONNX Runtime it runs on. Android checks their
+# names when Voice Command opens them, so a name missing there takes Voice Command down rather
+# than the app, and part one, which reads only the main library, never saw them: a prebuilt
+# ONNX Runtime built for Android 8.0 sat there needing five names Android 5 and 6 lack. Checked
+# when the script runs without an argument. A weak name ("w") is left out, since Android fills
+# a missing one with nothing rather than refusing the library.
+READELF="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+JNILIBS="src/android/jniLibs/arm64-v8a"
+checked=("$LIB")
+: > "$tmp/speech-missing.txt"
+: > "$tmp/no-hash.txt"
+if [ $# -eq 0 ] && [ -d "$JNILIBS" ]; then
+    for so in "$JNILIBS"/*.so; do
+        nm -D --defined-only "$so" 2>/dev/null | awk '{print $3}' | sed 's/@.*//'
+    done | sort -u - "$tmp/provided.txt" > "$tmp/provided-speech.txt"
+    for so in "$JNILIBS"/*.so; do
+        checked+=("$so")
+        nm -D -u "$so" 2>/dev/null | awk '$1 == "U" {print $NF}' | sed 's/@.*//' | sort -u \
+            | comm -23 - "$tmp/provided-speech.txt" | sed "s|^|$(basename "$so"): |" >> "$tmp/speech-missing.txt"
+    done
 fi
+for so in "${checked[@]}"; do
+    "$READELF" -d "$so" | grep -q '(HASH)' || echo "$so" >> "$tmp/no-hash.txt"
+done
+echo "speech:    $(( ${#checked[@]} - 1 )) libraries from $JNILIBS, $(wc -l < "$tmp/speech-missing.txt") names unprovided"
+echo "hash:      $(wc -l < "$tmp/no-hash.txt") of ${#checked[@]} libraries without the table Android 5 reads"
 
-echo
-echo "MISSING, and each one of these is a crash on load:"
-sed 's/^/    /' "$tmp/missing.txt"
-echo
-echo "Add a stub to native/invmgr_compat.c for each, then link again."
-exit 1
+failed=0
+if [ "$count" -ne 0 ]; then
+    echo
+    echo "MISSING, and each one of these is a crash on load:"
+    sed 's/^/    /' "$tmp/missing.txt"
+    echo
+    echo "Add a stand-in for each, then link again: a Java native or JNI entry point in"
+    echo "native/invmgr_compat.c, a C library name in native/invmgr_libc.c."
+    failed=1
+fi
+if [ -s "$tmp/speech-missing.txt" ]; then
+    echo
+    echo "MISSING from the speech libraries, and each one stops Voice Command on Android 5.0:"
+    sed 's/^/    /' "$tmp/speech-missing.txt"
+    echo
+    echo "Build them for Android 5.0 (tools/android/build-moonshine.sh) rather than adding stand-ins."
+    failed=1
+fi
+if [ -s "$tmp/no-hash.txt" ]; then
+    echo
+    echo "NO DT_HASH, so Android 5 cannot open these at all:"
+    sed 's/^/    /' "$tmp/no-hash.txt"
+    echo
+    echo "Build them for Android 5.0 (clang -target aarch64-linux-android21), which writes both tables."
+    failed=1
+fi
+if [ "$failed" -eq 0 ]; then
+    echo
+    echo "OK: every undefined symbol is provided, no runtime entry point is missing, and every"
+    echo "library has the table Android 5 reads."
+fi
+exit "$failed"

@@ -251,14 +251,37 @@ mutate 's/for \(Item item : sorted\) \{\s*\n\s*item\.baseHeight_in = 0;\s*\n\s*\
 run_case "recompute skips zeroing heights first (known-redundant, expected to survive)"
 mutate 's/if \(state\.layerCollision\) \{\n            return;/if (false) {\n            return;/' $ENG/Stacking.java
 run_case "recompute runs even while Layer Collision is on"
+# A box pushed under an overhang with Layer Collision on has the highest drag order; the settle
+# pass leaves it on the floor, and only its drag order fix-up stops the next restack lifting it.
+mutate 's/        matchDragOrderToHeights\(state, sorted\);\n//' $ENG/Stacking.java
+run_case "settle leaves drag order as it was, so the next restack lifts a box out from under an overhang"
+mutate 's/if \(agrees\) \{\n            return;/if (false) {\n            return;/' $ENG/Stacking.java
+run_case "settle renumbers even a drag order that already agrees with the heights"
+mutate 's/Comparator\.comparingDouble\(\(Integer i\) -> oldOrder\[i\]\)\.thenComparingInt\(i -> i\)/Comparator.comparingInt((Integer i) -> i)/' $ENG/Stacking.java
+run_case "settle renumbers in stacking order, losing which box moved last"
+mutate 's/next = Math\.max\(next, item\.dragOrder\);/next = Math.max(next, 0 * item.dragOrder);/' $ENG/Stacking.java
+run_case "settled drag orders start at the counter, below a higher drag order already in the room"
+mutate 's/if \(!state\.layerCollision\) \{\n            Stacking\.settleAllBaseHeights/if (false) {\n            Stacking.settleAllBaseHeights/' $ENG/UndoHistory.java
+run_case "undo with Layer Collision off does not settle, so undoing across the switch brings the lift back"
+mutate 's/if \(!state\.layerCollision\) \{\n            Stacking\.settleAllBaseHeights/if (true) {\n            Stacking.settleAllBaseHeights/' $ENG/UndoHistory.java
+run_case "undo settles even with Layer Collision on, unfreezing heights"
 
 # --- collision ---------------------------------------------------------------------
 mutate 's/if \(restingOnItem \|\| itemRestingOnOther\) \{/if (false \&\& (restingOnItem || itemRestingOnOther)) {/' $ENG/Collision.java
 run_case "zero-gap stacks treated as collisions"
-mutate 's/if \(currentRect\.overlaps\(o\)\) \{\n                return new Point\(cx, cy\);/if (false) {\n                return new Point(cx, cy);/' $ENG/Collision.java
+mutate 's/if \(Conform\.overlapsBeyond\(currentRect, o\.rect\(\), o\.givePx\(\)\)\) \{\n                return new Point\(cx, cy\);/if (false) {\n                return new Point(cx, cy);/' $ENG/Collision.java
 run_case "no early return when already overlapping"
-mutate 's/double ry = slideAxis\(item\.y_px, cy, lengthPx, rx, widthPx/double ry = slideAxis(item.y_px, cy, lengthPx, item.x_px, widthPx/' $ENG/Collision.java
+mutate 's/(slide(?:Axis)?)\(item\.y_px, cy, lengthPx, rx, widthPx/$1(item.y_px, cy, lengthPx, item.x_px, widthPx/' $ENG/Collision.java
 run_case "the Y slide uses the pre-slide X (the original's known bug)"
+# Where a push stops against an item whose edge falls between pixels (any centimeter size).
+mutate 's/return new Point\(rx, ry\);/return new Point(Math.round(rx), Math.round(ry));/' $ENG/Collision.java
+run_case "a stopped push rounds to the nearest pixel, a fraction inside the item it met (the original's bug)"
+mutate 's/        while \(position \+ size > edge\) \{\n            position = Math\.nextDown\(position\);\n        \}\n//' $ENG/Collision.java
+run_case "a push can stop a hair past the edge, where taking its size away and adding it back overshoots"
+mutate 's/limit = Math\.min\(limit, touching\(edge, size\)\);/limit = Math.min(limit, Math.floor(touching(edge, size)));/' $ENG/Collision.java
+run_case "a push forward stops on a whole pixel, up to 1/8 in short of the edge"
+mutate 's/limit = Math\.max\(limit, max\);/limit = Math.max(limit, Math.ceil(max));/' $ENG/Collision.java
+run_case "a push backward stops on a whole pixel, up to 1/8 in short of the edge"
 
 # --- layering ----------------------------------------------------------------------
 mutate 's/return item\.baseHeight_in < state\.layerFeet \* 12;/return item.baseHeight_in <= state.layerFeet * 12;/' $ENG/Layers.java
@@ -827,6 +850,38 @@ run_case "a canceled gesture can still become a tap on the way out"
 
 # --- fluid type (sizes that scale with the width), and the touch override table -----
 #
+# --- conformable items: pressed together side by side by up to the room's tolerance --------
+mutate 's/        if \(givePx <= 0\) \{\n            return false;/        if (true) {\n            return false;/' $ENG/Conform.java
+run_case "items never count as pressed together, so a wall of conformable items climbs onto itself"
+mutate 's/return across <= givePx \+ EPSILON_PX \|\| along/return across <= givePx + EPSILON_PX \&\& along/' $ENG/Conform.java
+run_case "a press has to be narrow both ways, so items side by side still stack"
+mutate 's/across <= givePx \+ EPSILON_PX/across < givePx - EPSILON_PX/; s/along <= givePx \+ EPSILON_PX/along < givePx - EPSILON_PX/' $ENG/Conform.java
+run_case "a press exactly as wide as the tolerance counts as a stack"
+mutate 's/return aConforms \|\| bConforms \? tolerancePx : 0;/return aConforms \&\& bConforms ? tolerancePx : 0;/' $ENG/Conform.java
+run_case "a pair gives only when both items are conformable"
+mutate 's/item\.customId\.toLowerCase\(Locale\.ROOT\)\.contains\(filter\.toLowerCase\(Locale\.ROOT\)\)/item.customId.contains(filter)/' $ENG/Conform.java
+run_case "the ID box minds capitals"
+mutate 's/filter\.isEmpty\(\) \|\| filter\.equals\(EVERY_ITEM\)/filter.isEmpty()/' $ENG/Conform.java
+run_case "a lone ~ in the ID box picks only IDs with a ~ in them"
+mutate 's/give\(tolerance, conformable, lower, upper\)\)\)/0)) /' $ENG/Stacking.java
+run_case "settling renumbers a pressed pair as though one held the other up"
+mutate 's/obstacles\.add\(new Obstacle\(Rect\.of\(other\), give\)\);/obstacles.add(new Obstacle(Rect.of(other), 0));/' $ENG/Collision.java
+run_case "with Layer Collision on, nothing gives at all"
+mutate 's/double min = minOf\(o\.rect\(\), axis\) \+ o\.givePx\(\);/double min = minOf(o.rect(), axis);/' $ENG/Collision.java
+run_case "a push forward stops at the edge instead of pressing in"
+mutate 's/double max = maxOf\(o\.rect\(\), axis\) - o\.givePx\(\);/double max = maxOf(o.rect(), axis);/' $ENG/Collision.java
+run_case "a push backward stops at the edge instead of pressing in"
+mutate 's/if \(o\.givePx\(\) == 0\) \{/if (true) {/' $ENG/Collision.java
+run_case "a neighbor an item is pressed against blocks it sliding along"
+mutate 's/if \(Conform\.overlapsBeyond\(currentRect, o\.rect\(\), o\.givePx\(\)\)\) \{/if (currentRect.overlaps(o.rect())) {/' $ENG/Collision.java
+run_case "an item pressed against a neighbor loses collision with everything"
+mutate 's/dims\(item, selected, Conform\.givePx\(state, item, selected\)\)/dims(item, selected, 0)/' $ENG/Layers.java
+run_case "a neighbor only pressed against the selection fades over it"
+mutate 's/AppState\.CONFORM_TOLERANCES_IN\.contains\(tolerance\) \? tolerance : 0;/tolerance;/' $PER/SaveFormat.java
+run_case "a file can set a tolerance Settings never offers"
+mutate 's/if \(state\.conformTolerance_in != 0\) \{/if (true) {/' $PER/SaveFormat.java
+run_case "every file gets a tolerance key, so a room that never uses it saves differently"
+
 # Both are pure and headless, which is exactly why they were pulled out of the width listener
 # and out of the six files that used to hold these numbers. A rule that needs a window is
 # mutated by hand instead.

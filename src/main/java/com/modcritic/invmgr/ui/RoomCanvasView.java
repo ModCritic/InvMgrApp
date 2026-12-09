@@ -196,6 +196,13 @@ public final class RoomCanvasView extends ScrollPane {
      */
     private Runnable onSelectionChanged = () -> { };
 
+    /**
+     * Counts taps on empty floor toward a triple tap, the gesture that starts Voice Command on a
+     * phone; the bars' bare parts feed the same count. A press on a box or a drag of the room
+     * starts it over.
+     */
+    private final TripleTap tripleTap = new TripleTap();
+
     // ------------------------------------------------------------- touch gesture
 
     /** Which box a finger is currently on, or null. Only one gesture runs at a time. */
@@ -430,8 +437,17 @@ public final class RoomCanvasView extends ScrollPane {
                 // The list keeps its own highlight, so it has to be told. Without this the row
                 // stayed blue with nothing selected in the room: the original clears both.
                 onSelectionChanged.run();
+                countFloorTap(nowMs());
             }
         });
+        // A press anywhere but bare floor (a box, mostly) breaks a triple tap in progress, so the
+        // gesture can never start on a box, where a double tap already opens the Edit dialog.
+        holder.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+            if (event.getTarget() != holder && event.getTarget() != floorFill) {
+                tripleTap.interrupt();
+            }
+        });
+        tripleTap.judgedBy(this);
 
         holdRing.setFill(javafx.scene.paint.Color.TRANSPARENT);
         holdRing.setStroke(Tokens.HOLD_RING);
@@ -530,6 +546,24 @@ public final class RoomCanvasView extends ScrollPane {
     /** What to do when a finger taps a box: show its details above it. Touch only. */
     public void setOnItemTapped(HoverHandler handler) {
         this.onItemTapped = handler == null ? (item, x, y) -> { } : handler;
+    }
+
+    /** What three quick taps on bare surface do. See {@link TripleTap}. */
+    public void setOnTripleTap(Runnable handler) {
+        tripleTap.setOnTripleTap(handler);
+    }
+
+    /**
+     * The count the room's empty floor feeds, so the bars' bare parts can feed it too and a press
+     * anywhere else can start it over. Presses inside the room are left to the room.
+     */
+    public TripleTap tripleTap() {
+        return tripleTap;
+    }
+
+    /** Counts one tap on empty floor at {@code nowMs}. Package-private for tests. */
+    void countFloorTap(double nowMs) {
+        tripleTap.tap(nowMs);
     }
 
     /** Told when this view changed the selection itself, so the item list can follow. */
@@ -901,7 +935,7 @@ public final class RoomCanvasView extends ScrollPane {
                 positionSelectionOutline(item, outline);
             }
 
-            fadeTo(rect, Layers.shouldDim(item, selected) ? Tokens.DIM_OPACITY : 1.0);
+            fadeTo(rect, Layers.shouldDim(state, item, selected) ? Tokens.DIM_OPACITY : 1.0);
         }
 
         applyPaintOrder();
@@ -1258,6 +1292,8 @@ public final class RoomCanvasView extends ScrollPane {
         if (!panningRoom) {
             return;
         }
+        // Dragging the room breaks a triple tap in progress.
+        tripleTap.interrupt();
         double span = panSpan(horizontal);
         if (span <= 0) {
             return;                       // it all fits; there is nothing to pan and nothing to time

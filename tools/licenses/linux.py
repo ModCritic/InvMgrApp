@@ -1,6 +1,6 @@
-"""Opening InvMgr's four Linux downloads so their files can be proven like a jar's.
+"""Opening InvMgr's five Linux downloads so their files can be proven like a jar's.
 
-All four carry the same app folder that jpackage makes: bin/InvMgr (jpackage's launcher),
+All five carry the same app folder that jpackage makes: bin/InvMgr (jpackage's launcher),
 lib/app (our jar), and lib/runtime (a Java runtime cut from Eclipse Temurin by jlink). They differ
 in what is wrapped around it:
 
@@ -11,6 +11,8 @@ in what is wrapped around it:
              scripts dpkg runs) and data.tar.* (the files it installs)
   .rpm       a header (the package's description, its file list and the scripts rpm runs) and a
              cpio archive of the files it installs
+  .pkg.tar.zst  pacman's package: a zstd-compressed tar of .PKGINFO (the package's description),
+             .MTREE (its file list with checksums) and the files it installs
 
 unpack() turns each into an ordinary folder of files, laid out as the download holds them, so the
 check can walk it the way it walks a jar. The runtime folder cannot be matched against Temurin's
@@ -48,7 +50,9 @@ def format_of(path):
         return "deb"
     if head[:4] == b"\xed\xab\xee\xdb":
         return "rpm"
-    raise SystemExit(f"{path}: not a .tar.gz, AppImage, .deb or .rpm")
+    if head[:4] == b"\x28\xb5\x2f\xfd":
+        return "pkg.tar.zst"
+    raise SystemExit(f"{path}: not a .tar.gz, AppImage, .deb, .rpm or .pkg.tar.zst")
 
 
 def unpack(download, into):
@@ -56,10 +60,10 @@ def unpack(download, into):
     kind = format_of(download)
     into = Path(into)
     into.mkdir(parents=True, exist_ok=True)
-    if kind == "tar.gz":
+    if kind in ("tar.gz", "pkg.tar.zst"):
         # The "tar" filter, unlike "data", writes a link that points out of the folder, so the
-        # check can report it as a finding rather than stop on it.
-        with tarfile.open(download) as tar:
+        # check can report it as a finding rather than stop on it. Python reads zstd from 3.14 on.
+        with tarfile.open(download, "r:zst" if kind == "pkg.tar.zst" else "r:*") as tar:
             tar.extractall(into, filter="tar")
     elif kind == "AppImage":
         unpack_appimage(Path(download).read_bytes(), into)

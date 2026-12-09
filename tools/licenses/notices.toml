@@ -21,8 +21,10 @@ credits = [
   "This software is based in part on the work of the FreeType Team.",
   "Portions of this software are copyright © 2025 The FreeType Project (https://freetype.org). All rights reserved.",
   "This software is based in part on the work of the Independent JPEG Group.",
+  "Voice Command's speech libraries contain Eigen and part of ONNX Runtime's thread pool, under the Mozilla Public License 2.0. Their source code is at https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33 and https://github.com/microsoft/onnxruntime/tree/v1.23.2 .",
+  "Some of ONNX Runtime's math routines also carry these notices, under its MIT License: Copyright (c) Intel Corporation; and Copyright (c) 2019, 2022, Oracle and/or its affiliates.",
 ]
-licenses = ["gpl", "ofl", "mesa"]
+licenses = ["gpl", "ofl", "mesa", "apache", "onnxruntime", "onnxruntime-notices", "moonshine", "silero", "zig", "musl", "sun-fdlibm", "mingw-w64", "gdtoa", "winpthreads"]
 
 [platform.android]
 intro = "InvMgr's own code is 0BSD. It also contains other people's work, under the licenses listed below."
@@ -33,8 +35,10 @@ credits = [
   "This software is based in part on the work of the FreeType Team.",
   "Portions of this software are copyright © 2025 The FreeType Project (https://freetype.org). All rights reserved.",
   "This software is based in part on the work of the Independent JPEG Group.",
+  "Voice Command's speech libraries contain Eigen and part of ONNX Runtime's thread pool, under the Mozilla Public License 2.0. Their source code is at https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33 and https://github.com/microsoft/onnxruntime/tree/v1.23.2 .",
+  "Some of ONNX Runtime's math routines also carry these notices, under its MIT License: Copyright 2023 Amazon.com, Inc. or its affiliates; Copyright 2025 Arm Limited and/or its affiliates; Copyright (c) Intel Corporation; and Copyright (c) 2019, 2022, Oracle and/or its affiliates.",
 ]
-licenses = ["gpl", "apache", "ofl", "jdk", "upl", "mesa", "bsd"]
+licenses = ["gpl", "apache", "ofl", "jdk", "upl", "mesa", "bsd", "onnxruntime", "onnxruntime-notices", "moonshine", "silero"]
 
 [[license]]
 id = "gpl"
@@ -53,7 +57,8 @@ file = "apache-2.0.txt"
 source = "{gluon}/Android/ndk/28.2.13676358/NOTICE"
 from_line = "Apache License"
 through_line = "END OF TERMS AND CONDITIONS"
-used_by.android = "Used by AndroidX, Kotlin, JSpecify and Guava's ListenableFuture; by part of the start-up code the Android NDK adds to the app; and by three parts of the Java class library: Xerces, Xalan and BCEL."
+used_by.android = "Used by AndroidX, Kotlin, JSpecify and Guava's ListenableFuture; by part of the start-up code the Android NDK adds to the app; by three parts of the Java class library: Xerces, Xalan and BCEL; and by KleidiAI, Abseil, ONNX and FlatBuffers, and the parts of ONNX Runtime that come from TensorFlow and Caffe2, all inside Voice Command's speech libraries."
+used_by.desktop = "Used by Abseil, ONNX and FlatBuffers, and by the parts of ONNX Runtime that come from TensorFlow and Caffe2, all inside Voice Command's speech libraries."
 
 [[license]]
 id = "ofl"
@@ -110,3 +115,92 @@ blocks = ["Copyright (C) 2012 The Android Open Source Project\nAll rights reserv
           "Copyright (C) 2013 The Android Open Source Project\nAll rights reserved."]
 block_contains = "Redistribution and use"
 used_by.android = "Used by the start-up code the Android NDK's compiler adds to every library, which is linked into the app."
+
+# Voice Command's speech libraries and its speech model. tools/desktop/build-voice.sh keeps
+# ONNX Runtime's notices, Silero's license and winpthreads' COPYING in {voice_sources}, at the
+# versions it builds; the rest come with Zig, which it pins, or with Moonshine's patch here.
+
+[[license]]
+id = "onnxruntime"
+title = "MIT (ONNX Runtime)"
+file = "mit-onnxruntime.txt"
+source = "{voice_sources}/onnxruntime-v1.23.2/LICENSE"
+used_by.desktop = "Used by ONNX Runtime, the engine Voice Command's speech recognizer runs its model on."
+used_by.android = "Used by ONNX Runtime, the engine Voice Command's speech recognizer runs its model on."
+
+[[license]]
+id = "onnxruntime-notices"
+title = "ONNX Runtime's third-party notices"
+file = "onnxruntime-third-party-notices.txt"
+source = "{voice_sources}/onnxruntime-v1.23.2/ThirdPartyNotices.txt"
+used_by.desktop = "Used by the code from others inside ONNX Runtime, each part listed here by ONNX Runtime itself with its license: among them Eigen, Protocol Buffers, Abseil, ONNX, cpuinfo, GSL, date, SafeInt, Boost, Pillow, Caffe and Torch."
+used_by.android = "Used by the code from others inside ONNX Runtime, each part listed here by ONNX Runtime itself with its license: among them Eigen, KleidiAI, Protocol Buffers, Abseil, ONNX, cpuinfo, GSL, date, SafeInt, Boost, Pillow, Caffe and Torch."
+
+[[license]]
+id = "moonshine"
+title = "MIT (Moonshine)"
+file = "mit-moonshine.txt"
+# Section 1 of Moonshine's LICENSE: its code and its English models. Section 2, for other models,
+# covers nothing the app carries.
+source = "{repo}/tools/moonshine/LICENSE"
+from_line = "MIT License"
+through_line = "SOFTWARE."
+used_by.desktop = "Used by Moonshine, Voice Command's speech recognizer, and by its English speech model."
+used_by.android = "Used by Moonshine, Voice Command's speech recognizer, and by its English speech model."
+
+[[license]]
+id = "silero"
+title = "MIT (Silero VAD)"
+file = "mit-silero-vad.txt"
+source = "{voice_sources}/silero-vad-LICENSE"
+used_by.desktop = "Used by Silero's voice activity detector, a model Moonshine carries to tell speech from silence."
+used_by.android = "Used by Silero's voice activity detector, a model Moonshine carries to tell speech from silence."
+
+[[license]]
+id = "zig"
+title = "MIT (Zig)"
+file = "mit-zig.txt"
+source = "{zig_install}/LICENSE"
+used_by.desktop = "Used by the runtime support code the Zig compiler adds to Voice Command's speech libraries."
+
+[[license]]
+id = "musl"
+title = "MIT (musl)"
+file = "mit-musl.txt"
+source = "{zig_install}/lib/libc/musl/COPYRIGHT"
+used_by.desktop = "Used by math routines in that runtime support code, which Zig took from musl."
+
+[[license]]
+id = "sun-fdlibm"
+title = "Sun Microsystems (fdlibm)"
+file = "sun-fdlibm.txt"
+# The notice at the top of musl's own copy of the sine kernel, which Zig's port leaves out.
+source = "{zig_install}/lib/libc/musl/src/math/__sin.c"
+from_line = "* Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved."
+through_line = "* is preserved."
+used_by.desktop = "Used by the sine, cosine and reduction routines in those math routines, which come from Sun's fdlibm."
+
+[[license]]
+id = "gdtoa"
+title = "Lucent (gdtoa)"
+file = "lucent-gdtoa.txt"
+source = "{zig_install}/lib/libc/mingw/gdtoa/strtodg.c"
+from_line = "The author of this software is David M. Gay."
+through_line = "THIS SOFTWARE."
+used_by.desktop = "Used by number reading code the MinGW-w64 runtime adds to Voice Command's Windows libraries."
+
+[[license]]
+id = "winpthreads"
+title = "MIT and BSD (winpthreads)"
+file = "winpthreads.txt"
+source = "{voice_sources}/winpthreads-COPYING"
+used_by.desktop = "Used by the threads support the MinGW-w64 runtime adds to ONNX Runtime on Windows."
+
+[[license]]
+id = "mingw-w64"
+title = "ZPL 2.1 (MinGW-w64)"
+file = "zpl-mingw-w64.txt"
+# MinGW-w64's runtime is under the ZPL except the parts marked otherwise, and every file without a
+# header counts as ZPL; carried whole, since which unmarked files end up linked cannot be told apart.
+source = "{zig_install}/lib/libc/mingw/COPYING"
+used_by.desktop = "Used by the start-up and runtime code MinGW-w64 adds to Voice Command's Windows libraries."

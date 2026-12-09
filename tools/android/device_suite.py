@@ -804,23 +804,25 @@ def name_with_number_between():
 
 @case("keyboard: a word still being typed stays in Name when Width is tapped")
 def composing_stays_in_its_box():
-    """Width then gets ".5", which makes the check possible at all: Confirm reads a Width it
-    cannot parse as 12, so "12abcd" and "12" would store the same item. "12.5" and "12abcd.5"
-    do not."""
+    """The tap on Width selects its 12, so the typing replaces it (a phone selects a dimension
+    box's number on the tap that focuses it; until 2026-11-10 the lift cleared that selection and
+    the typing was added to the 12). A Width that cannot be parsed is read as 12 by Confirm, so a
+    word that followed focus into Width, "abcd24.5", would store 12 rather than 24.5; and a tap
+    that failed to select would store 1224.5, clamped to the 1000 inch maximum."""
     needs_the_test_phone(SAMSUNG_PAD)
     launch()
     tap(*UI.ADD)
     dlg("name")
     type_letters("abcd")
     dlg("width")
-    type_digits(".5")
+    type_digits("24.5")
     confirm_dialog()
     seen = wait_for_state(lambda s: s["items"] and s["items"][0]["name"] == "abcd"
-                          and s["items"][0]["w_in"] == 12.5)
+                          and s["items"][0]["w_in"] == 24.5)
     item = seen["items"][0] if seen and seen["items"] else {}
-    expect(item.get("name") == "abcd" and item.get("w_in") == 12.5,
-           "expected a 12.5in item called 'abcd', autosave says name=%r w_in=%s. Before the fix"
-           " this read 12, because Width held '12abcd.5': the word followed focus into it"
+    expect(item.get("name") == "abcd" and item.get("w_in") == 24.5,
+           "expected a 24.5in item called 'abcd', autosave says name=%r w_in=%s. 12 means the word"
+           " followed focus into Width; 1000 means the tap did not select the 12"
            % (item.get("name"), item.get("w_in")))
 
 
@@ -836,6 +838,24 @@ def space_types_the_word_once():
     seen = wait_for_state(lambda s: s["items"] and s["items"][0]["name"] == "abc de")
     got = seen["items"][0]["name"] if seen and seen["items"] else "no item"
     expect(got == "abc de", "typing 'abc de' into Name should store it, autosave says %r" % got)
+
+
+@case("keyboard: keys from a hardware keyboard type each letter once")
+def hardware_keys_type_once():
+    """Found 2026-11-21 on the Android 16 emulator: with Gboard up, one key press typed its letter
+    twice. Gboard takes a hardware key's press and types its letter as text itself, and lets the
+    release through; the app typed on the release as well. `input keyevent` sends key presses and
+    releases the way a Bluetooth or USB keyboard does, so this is that keyboard. Samsung's keyboard
+    passes both halves through and typed once before and after the fix."""
+    launch()
+    tap(*UI.ADD)
+    dlg("name")
+    shell("input keyevent KEYCODE_D KEYCODE_E KEYCODE_S KEYCODE_K")
+    confirm_dialog()
+    seen = wait_for_state(lambda s: s["items"] and s["items"][0]["name"] == "desk")
+    got = seen["items"][0]["name"] if seen and seen["items"] else "no item"
+    expect(got == "desk", "four key presses for 'desk' should store 'desk', autosave says %r"
+           " ('ddeesskk' means each key typed on its press and again on its release)" % got)
 
 
 # ---- the keypad's Enter ---------------------------------------------------------------
@@ -1414,9 +1434,15 @@ def bars_over_3d():
 
 # ---------------------------------------------------------------------- the Menu
 
-# The Menu window's edge in real pixels on this phone: 334 design pixels at density 3. Both
-# ways up, which is the user's rule; MenuWindow.phoneSide works the number out.
+# The Menu window's width in real pixels on this phone: 334 design pixels at density 3. Both
+# ways up, which is the user's rule; MenuWindow.phoneSide works the number out. Most pages are as
+# tall as that. Since 2026-11-21 two are taller (MenuWindow.pageHeight): the Menu page as tall as
+# its six entries need, 383 upright (TouchLayoutTest.theMenuWindowSitsBetweenTheBars adds it up),
+# and Settings 334 x 1.4 = 468. On its side the phone has 336 below the clock, and both stop there.
 MENU_SIDE = 3 * 334
+MENU_HEIGHT = 3 * 383
+MENU_HEIGHT_SIDEWAYS = 3 * 336
+SETTINGS_HEIGHT = 3 * 468
 
 
 def find_menu_panel(image, left, top, right, bottom, shortest=None):
@@ -1464,9 +1490,9 @@ RESET_WIDTH = 3 * 300
 
 # Where the Menu's entries sit before any scrolling, as their middles' distance below the window's
 # top edge, in design pixels: the window's 24 px padding, the 41 px title row and its 12 px margin,
-# then 40 px entries 8 px apart. Metric, Theme, Settings, Feedback, About, Reset Room. Since the
-# Feedback entry was added on 2026-09-26 only the first five are on screen: the page shows 233 px
-# of its 280 and scrolls.
+# then 40 px entries 8 px apart. Metric, Theme, Settings, Feedback, About, Reset Room. Upright all
+# six are on screen (since 2026-11-21 the window is as tall as they need); on its side the page
+# shows 233 px of their 280 and scrolls.
 def menu_entry_below_top(index):
     return 24 + 41 + 12 + index * (40 + 8) + 20
 
@@ -1482,7 +1508,8 @@ def near(pixel, color, tolerance=8):
 
 def scroll_menu_to_end(panel):
     """A finger dragged up the Menu's entries, far enough to reach the bottom of the list. It
-    starts on the About entry, so it also checks that a swipe opens nothing (DragCancelsTap)."""
+    starts on the About entry, so it also checks that a swipe opens nothing (DragCancelsTap).
+    Only the Menu on its side has anything to scroll."""
     x = panel[0] + MENU_SIDE // 2
     shell("input swipe %d %d %d %d 400" % (x, panel[1] + 3 * 280, x, panel[1] + 3 * 90))
     time.sleep(1.5)
@@ -1534,9 +1561,9 @@ def open_reset_room():
     time.sleep(1.0)
     panel = menu_panel("reset-menu")
     expect(panel is not None, "the Menu window did not open")
-    scroll_menu_to_end(panel)
-    entry = danger_entry_middle("reset-menu-scrolled", panel)
-    expect(entry is not None, "after scrolling the Menu to its end, no red Reset Room entry shows")
+    entry = danger_entry_middle("reset-menu-entry", panel)
+    expect(entry is not None, "the Menu shows no red Reset Room entry, which upright needs no"
+           " scrolling to reach")
     tap(*entry)
     time.sleep(1.0)
     dialog, buttons = reset_dialog("reset-ask")
@@ -1625,8 +1652,8 @@ def reset_back_out_of_picker():
 @case("reset: Yes saves a file first, then Reset empties the room (writes to Downloads)",
       opt_in=True)
 def reset_saves_first():
-    """⚠ Opt in: it leaves a new room_inventory.json in the phone's Downloads every run, because
-    Android renames a duplicate rather than replacing it. Run it by naming it:
+    """⚠ Opt in: it leaves a new room file, named for the date and minute, in the phone's Downloads
+    every run. Run it by naming it:
     device_suite.py "saves a file first"."""
     launch()
     add_one_item()
@@ -1644,6 +1671,57 @@ def reset_saves_first():
     tap(*buttons[1])
     seen = wait_for_state(lambda s: s["items"] == [])
     expect(seen is not None and seen["items"] == [], "Reset did not empty the room")
+
+
+# ---------------------------------------------------------------------------- Save
+
+# The name Save suggests in the picker: room_inventory, the date, and the hour and minute.
+SUGGESTED_SAVE_NAME = re.compile(r"^room_inventory (\d{4}-\d{2}-\d{2} \d{2}-\d{2})\.json$")
+
+
+def picker_name_box():
+    """The text in Android's save screen's name box, or None if no save screen is up."""
+    xml = shell("uiautomator dump /sdcard/invmgr-ui.xml >/dev/null && cat /sdcard/invmgr-ui.xml")
+    for node in re.findall(r'<node [^>]*>', xml):
+        if ('class="android.widget.EditText"' in node
+                and any('package="%s"' % p in node for p in PICKER_PACKAGES)):
+            match = re.search(r'text="([^"]*)"', node)
+            if match:
+                return html.unescape(match.group(1))
+    return None
+
+
+def phone_minute():
+    """The phone's own date and minute, written the way the suggested name writes them."""
+    return shell('date "+%Y-%m-%d %H-%M"').strip()
+
+
+@case("save: the picker suggests a name with today's date and time")
+def save_suggests_a_dated_name():
+    """Android's picker numbers a taken name only up to (32), then says "Failed to save document",
+    and a folder the old web app filled is past that. So Save suggests a dated name, free unless
+    two saves land in the same minute. Backs out of the picker, so it leaves nothing behind.
+
+    The minute is read from the phone before and after, because the app names the file by the
+    phone's clock and zone (InvMgrActivity passes the zone to the app), and the minute can turn
+    over in between."""
+    launch()
+    open_top_bar()
+    time.sleep(1.5)
+    before = phone_minute()
+    tap(*UI.SAVE)
+    time.sleep(3.0)
+    expect(resumed_package() in PICKER_PACKAGES, "Save did not open the file picker")
+    name = picker_name_box()
+    after = phone_minute()
+    keyevent("KEYCODE_BACK", settle=2.0)
+    expect(name is not None, "found no name box on the save screen")
+    match = SUGGESTED_SAVE_NAME.match(name)
+    expect(match is not None,
+           "Save suggested %r; it should be room_inventory, the date and the minute, .json" % name)
+    expect(match.group(1) in (before, after),
+           "the name says %s, and the phone's clock read %s then %s"
+           % (match.group(1), before, after))
 
 
 # ---------------------------------------------------------------------------- About
@@ -1681,7 +1759,7 @@ def about_opens():
     open_about()
     panel = menu_panel("about-page")
     expect(panel is not None, "tapping About closed the window instead of opening a page in it")
-    expect_side(panel, "on the About page,")
+    expect_box(panel, "on the About page,")
 
 
 @case("about: the phone's Back goes back to the Menu first, then closes it")
@@ -1707,7 +1785,12 @@ def about_source_code():
     been sent, and Back from a reused tab stays in Brave (seen 2026-09-25, on the suite's second
     run of the day). This address never changes, so from the second run on it always would."""
     launch()
-    panel = open_about()
+    open_about()
+    # Measured from the About page's own square. The Menu page is taller, so its square starts
+    # higher on the screen (74 px on the test phone, 2026-12-10), and the same offset from it
+    # landed just above Source code.
+    panel = menu_panel("about-source")
+    expect(panel is not None, "the About page did not open")
     tap(panel[0] + MENU_SIDE // 2, panel[1] + 3 * ABOUT_SOURCE_BELOW_TOP)
     time.sleep(4.0)
     front = resumed_package()
@@ -1807,7 +1890,8 @@ def last_reserved():
     return lines[-1] if lines else ""
 
 
-def toggle_hide_bars():
+def open_settings_page():
+    """From the room: the Menu, then Settings. Returns the window's edge on the Settings page."""
     tap(*UI.MENU)
     time.sleep(1.0)
     panel = menu_panel("settings-menu")
@@ -1816,10 +1900,129 @@ def toggle_hide_bars():
     time.sleep(1.0)
     panel = menu_panel("settings-page")
     expect(panel is not None, "tapping Settings closed the window instead of opening its page")
+    return panel
+
+
+# A Settings switch that is on: TOGGLE_METRIC_BG, the Metric entry's green.
+SWITCH_ON_FILL = (0x2e, 0x5a, 0x30)
+
+SETTINGS_FILE = ".local/share/InvMgr/settings.txt"
+
+
+def switches_on(name, panel):
+    """The rows each green (on) Settings switch spans, top to bottom, on a fresh screenshot.
+
+    Read down one column through the switches, HIDE_BARS_IN_FROM_RIGHT in from the window's right
+    edge, which crosses both an "On" switch and the wider "Off" one. That column also crosses the
+    letters of "On", which split one switch's green in two (rows 1005-1046 and 1079-1118 on the
+    Android 16 emulator, 2026-11-21), so a gap shorter than a letter, 15 design px, is bridged."""
+    from PIL import Image
+    image = Image.open(screenshot(name)).convert("RGB")
+    x = panel[2] - 3 * HIDE_BARS_IN_FROM_RIGHT
+    runs = []
+    for y in range(panel[1], panel[3]):
+        if near(image.getpixel((x, y)), SWITCH_ON_FILL):
+            if runs and y - runs[-1][1] <= 3 * 15:
+                runs[-1][1] = y
+            else:
+                runs.append([y, y])
+    return [tuple(run) for run in runs if run[1] - run[0] >= 30]
+
+
+def toggle_hide_bars():
+    panel = open_settings_page()
     tap(panel[2] - 3 * HIDE_BARS_IN_FROM_RIGHT, panel[1] + 3 * HIDE_BARS_BELOW_TOP)
     time.sleep(1.5)
     keyevent("KEYCODE_BACK", settle=0.8)            # back to the Menu
     keyevent("KEYCODE_BACK", settle=1.0)            # and closed
+
+
+@case("settings: the page is 468 tall, and Invert look and pan is on, under Hide system bars, and switches off")
+def settings_invert_look_and_pan():
+    launch()
+    panel = open_settings_page()
+    expect_box(panel, "on the Settings page,", SETTINGS_HEIGHT)
+    on = switches_on("invert-before", panel)
+    # A fresh install: Hide system bars off, Invert look and pan on, Voice Command off.
+    expect(len(on) == 1, "one switch should be on, Invert look and pan; found %d: %r" % (len(on), on))
+    middle = (on[0][0] + on[0][1]) // 2
+    below_bars = panel[1] + 3 * (HIDE_BARS_BELOW_TOP + 20)
+    expect(middle > below_bars, "the switch that is on sits at row %d, above the bottom of the Hide"
+           " system bars row at %d" % (middle, below_bars))
+    tap(panel[2] - 3 * HIDE_BARS_IN_FROM_RIGHT, middle, settle=1.2)
+    expect(not switches_on("invert-after", panel), "tapped, the switch is still green")
+    saved = shell("run-as %s cat %s" % (PKG, SETTINGS_FILE))
+    expect("invertLookAndPan=false" in saved, "the settings file does not say it is off: %r" % saved)
+
+
+# A band across the wall the camera faces when it lands, in real px: between two of the wall's
+# horizontal grid lines (rows 777 and 1110 on the Android 16 emulator, 2026-11-21) and above the
+# controls hint. The camera lands level, facing the north wall, which fills the glass; a box on the
+# floor is below the view, so the wall's own vertical grid lines are what the turn is measured by.
+WALL_BAND = range(820, 1060, 2)
+
+
+def wall_lines(name):
+    """The x of every vertical grid line crossing WALL_BAND on a fresh screenshot, in real px.
+
+    A grid line is a run of columns at least 12 gray levels darker than the band's median column:
+    the lines are rgba(0,0,0,0.5) over the #3a3a3a wall. The vignette darkens the edges gradually,
+    never by that much from one column to the next."""
+    from PIL import Image
+    image = Image.open(screenshot(name)).convert("L")
+    width = image.size[0]
+    profile = [sum(image.getpixel((x, y)) for y in WALL_BAND) / len(WALL_BAND)
+               for x in range(width)]
+    typical = sorted(profile)[width // 2]
+    lines, run = [], []
+    for x, value in enumerate(profile):
+        if value < typical - 12:
+            run.append(x)
+        elif run:
+            lines.append(sum(run) / len(run))
+            run = []
+    return lines
+
+
+def drag_in_3d_and_measure(tag):
+    """Goes into 3D and drags one finger 10 design px right across the middle of the glass, clear
+    of the joystick and the return button. Returns how far the wall's grid moved on screen, in real
+    px, positive to the right: the median, over the lines in the middle of the glass, of how far
+    each moved to the line nearest it afterwards.
+
+    Ten design px turns the camera 0.06 rad, which moves the lines about 70 real px: well under
+    half the ~330 px between two of them, so the nearest line afterwards is the same line."""
+    open_top_bar()
+    tap(*UI.THREE_D, settle=6.0)                 # the flight down into the room takes a moment
+    before = [x for x in wall_lines(tag + "-before") if 150 < x < 930]
+    expect(before, "no grid line on the wall ahead to measure the turn by")
+    shell("input swipe 480 1000 510 1000 300")
+    time.sleep(1.0)
+    after = wall_lines(tag + "-after")
+    expect(after, "no grid line on the wall after the drag")
+    moves = sorted(min(after, key=lambda x: abs(x - line)) - line for line in before)
+    return moves[len(moves) // 2]
+
+
+@case("3d: by default a finger dragged right pulls the room right; switched off, it turns the view right")
+def three_d_drag_direction():
+    """The one-finger look on the phone itself, measured by which way the wall's grid moves. Two fingers cannot be put on the glass from adb
+    (`input` has one pointer), so the slide's direction is ThreeDTouchTest's and WalkGestureTest's."""
+    launch()
+    moved = drag_in_3d_and_measure("drag-inverted")
+    expect(moved > 15, "inverted, the default, the room should move right with the finger; its"
+           " grid moved %.0f real px" % moved)
+
+    launch()
+    panel = open_settings_page()
+    on = switches_on("drag-switch", panel)
+    expect(len(on) == 1, "expected Invert look and pan on and alone in green; found %r" % (on,))
+    tap(panel[2] - 3 * HIDE_BARS_IN_FROM_RIGHT, (on[0][0] + on[0][1]) // 2, settle=1.2)
+    keyevent("KEYCODE_BACK", settle=0.8)            # back to the Menu
+    keyevent("KEYCODE_BACK", settle=1.0)            # and closed
+    moved = drag_in_3d_and_measure("drag-original")
+    expect(moved < -15, "switched off, the view should turn right and the room move left; its grid"
+           " moved %.0f real px" % moved)
 
 
 @case("settings: Hide system bars hides both, and the room takes their space")
@@ -1931,13 +2134,16 @@ FEEDBACK_ENTRY_BELOW_TOP = menu_entry_below_top(3)
 THUMB_GRAY = (0x88, 0x88, 0x88)
 THUMB_IN_FROM_LEFT = 334 - 24 + 10 + 2
 
-# The Menu page on this phone, as TouchLayoutTest.theMenusEntriesScroll prints it: the page starts
-# 78 design px below the window's top and shows 231 px of 280 px of entries. So the thumb is
-# 231 * 231 / 280 = 191 long, and scrolled to the end it reaches the page's bottom at 309.
-# Worked out from the padding and the title row these came to 77 and 233; the printed numbers are
-# the real ones, which is why they are read rather than added up.
+# The Menu page on this phone, as TouchLayoutTest.theMenusEntriesAllShow prints it: the page starts
+# 78 design px below the window's top. Worked out from the padding and the title row that came to
+# 77; the printed number is the real one, which is why it is read rather than added up.
+#
+# Only on its side does the page scroll. Everything above and below the page takes 103 px of the
+# window's height (measured in the 334 px square, which showed 231 px of page), so on its side,
+# 336 tall, the page shows 233 px of the 280 px of entries. So the thumb is 233 * 233 / 280 = 194
+# long, and scrolled to the end it reaches the page's bottom at 311.
 MENU_PAGE_TOP = 78
-MENU_PAGE_HEIGHT = 231
+MENU_PAGE_HEIGHT = 336 - (334 - 231)
 MENU_PAGE_BOTTOM = MENU_PAGE_TOP + MENU_PAGE_HEIGHT
 MENU_THUMB_LENGTH = MENU_PAGE_HEIGHT * MENU_PAGE_HEIGHT / 280
 
@@ -2032,19 +2238,47 @@ def window_text():
     return [html.unescape(text) for text in re.findall(r'text="([^"]*)"', dump)]
 
 
-@case("feedback: the Menu scrolls on a phone, with a scrollbar that says where it is")
-def feedback_menu_scrolls():
-    """Six entries are more than the square holds, so the page scrolls, and ScrollHint draws the
-    bar that JavaFX draws on a touch screen only once a finger is already scrolling."""
+def open_menu_sideways(name):
+    """Turns the phone on its side and opens the Menu: the one way up where its entries still
+    scroll. The caller puts the rotation back."""
+    set_rotation(1)
+    tap(*UI.LAND_MENU)
+    time.sleep(1.0)
+    panel = menu_panel(name, sideways=True)
+    expect(panel is not None, "the Menu window did not open on its side")
+    return panel
+
+
+@case("menu: upright, every entry shows at once, Reset Room too, and no scrollbar")
+def menu_all_entries_show():
     launch()
     tap(*UI.MENU)
     time.sleep(1.0)
-    panel = menu_panel("scroll-before")
+    panel = menu_panel("menu-all")
     expect(panel is not None, "the Menu window did not open")
+    expect(danger_entry_middle("menu-all-reset", panel) is not None,
+           "Reset Room, the last entry, is not on screen before any scrolling")
+    expect(thumb_rows("menu-all-thumb", panel) is None,
+           "a scrollbar shows on a Menu page with nothing to scroll")
+
+
+@case("feedback: on its side the Menu scrolls, with a scrollbar that says where it is")
+def feedback_menu_scrolls():
+    """Six entries are more than the window holds on its side, so the page scrolls, and ScrollHint
+    draws the bar that JavaFX draws on a touch screen only once a finger is already scrolling."""
+    launch()
+    try:
+        menu_scrolls_on_its_side()
+    finally:
+        set_rotation(0)
+
+
+def menu_scrolls_on_its_side():
+    panel = open_menu_sideways("scroll-before")
     expect(danger_entry_middle("scroll-before-reset", panel) is None,
            "Reset Room is on screen before any scrolling, so the page is not the one measured")
     thumb = thumb_rows("scroll-before-thumb", panel)
-    expect(thumb is not None, "no scrollbar on a Menu page that runs past the square")
+    expect(thumb is not None, "no scrollbar on a Menu page that runs past the window")
     length = (thumb[1] - thumb[0] + 1) / 3
     # Within 3 design px: its rounded ends shade off into the entries behind and are not counted.
     expect(abs(length - MENU_THUMB_LENGTH) <= 3,
@@ -2077,16 +2311,17 @@ def feedback_warning_then_page():
 @case("feedback: a finger scrolling the Menu opens none of its entries")
 def feedback_swipe_opens_nothing():
     """Found on the phone on 2026-09-25: a swipe that began on About scrolled the list AND opened
-    About. DragCancelsTap is the fix; this is the swipe that found it."""
+    About. DragCancelsTap is the fix; this is the swipe that found it. On its side, where the Menu
+    still scrolls."""
     launch()
-    tap(*UI.MENU)
-    time.sleep(1.0)
-    panel = menu_panel("swipe-before")
-    expect(panel is not None, "the Menu window did not open")
-    scroll_menu_to_end(panel)                       # it starts on About
-    expect(danger_entry_middle("swipe-after", panel) is not None,
-           "after a swipe that began on About, the Menu is not showing its end: the swipe opened"
-           " About, or did not scroll")
+    try:
+        panel = open_menu_sideways("swipe-before")
+        scroll_menu_to_end(panel)                   # it starts on About
+        expect(danger_entry_middle("swipe-after", panel) is not None,
+               "after a swipe that began on About, the Menu is not showing its end: the swipe"
+               " opened About, or did not scroll")
+    finally:
+        set_rotation(0)
 
 
 @case("feedback: GitHub hands the message to the browser, as a new issue")
@@ -2253,37 +2488,39 @@ def first_border_row(path, panel):
 @case("menu: scrolling shows one bar, ours, and not JavaFX's as well")
 def menu_one_bar():
     """The user saw two on 2026-09-26: ours in the margin, and JavaFX's own flashing up inside the
-    page while a finger scrolled. ScrollHint hides JavaFX's."""
+    page while a finger scrolled. ScrollHint hides JavaFX's. On its side, where the Menu still
+    scrolls."""
     launch()
-    tap(*UI.MENU)
-    time.sleep(1.0)
-    panel = menu_panel("one-bar-open")
-    expect(panel is not None, "the Menu window did not open")
-    x = panel[0] + MENU_SIDE // 2
-    from PIL import Image
-    image = Image.open(slow_swipe_and_shoot("one-bar-mid", x, panel[1] + 3 * 250,
-                                            x, panel[1] + 3 * 200)).convert("RGB")
-    column = panel[0] + 3 * JAVAFX_TRACK_IN_FROM_LEFT
-    track = sum(1 for y in range(panel[1] + 3 * MENU_PAGE_TOP, panel[1] + 3 * MENU_PAGE_BOTTOM)
-                if near(image.getpixel((column, y)), JAVAFX_TRACK, 3))
-    expect(track < 10, "mid-scroll, JavaFX's own scroll bar is showing inside the page:"
-           " %d rows of its track" % track)
+    try:
+        panel = open_menu_sideways("one-bar-open")
+        x = panel[0] + MENU_SIDE // 2
+        from PIL import Image
+        image = Image.open(slow_swipe_and_shoot("one-bar-mid", x, panel[1] + 3 * 250,
+                                                x, panel[1] + 3 * 200)).convert("RGB")
+        column = panel[0] + 3 * JAVAFX_TRACK_IN_FROM_LEFT
+        track = sum(1 for y in range(panel[1] + 3 * MENU_PAGE_TOP, panel[1] + 3 * MENU_PAGE_BOTTOM)
+                    if near(image.getpixel((column, y)), JAVAFX_TRACK, 3))
+        expect(track < 10, "mid-scroll, JavaFX's own scroll bar is showing inside the page:"
+               " %d rows of its track" % track)
+    finally:
+        set_rotation(0)
 
 
 @case("menu: pulled down at its top, the Menu stays put rather than stretching")
 def menu_no_stretch():
+    """On its side, where the Menu still scrolls and so has a top to be pulled past."""
     launch()
-    tap(*UI.MENU)
-    time.sleep(1.0)
-    panel = menu_panel("stretch-open")
-    expect(panel is not None, "the Menu window did not open")
-    before = first_border_row(screenshot("stretch-before"), panel)
-    x = panel[0] + MENU_SIDE // 2
-    mid = first_border_row(slow_swipe_and_shoot("stretch-mid", x, panel[1] + 3 * 122,
-                                                x, panel[1] + 3 * 300), panel)
-    expect(before is not None and mid is not None and abs(mid - before) <= 3,
-           "pulled down at the top, the first entry moved from row %s to row %s; before the fix"
-           " it went 195 real px down part way through, then sprang back" % (before, mid))
+    try:
+        panel = open_menu_sideways("stretch-open")
+        before = first_border_row(screenshot("stretch-before"), panel)
+        x = panel[0] + MENU_SIDE // 2
+        mid = first_border_row(slow_swipe_and_shoot("stretch-mid", x, panel[1] + 3 * 122,
+                                                    x, panel[1] + 3 * 300), panel)
+        expect(before is not None and mid is not None and abs(mid - before) <= 3,
+               "pulled down at the top, the first entry moved from row %s to row %s; before the"
+               " fix it went 195 real px down part way through, then sprang back" % (before, mid))
+    finally:
+        set_rotation(0)
 
 
 @case("add item: pulled right at its start, the preset strip stays put")
@@ -2347,30 +2584,31 @@ def list_no_stretch():
            "pulled down at the top, the first row's dot moved from row %s to row %s" % (before, mid))
 
 
-def expect_side(panel, where):
+def expect_box(panel, where, height=MENU_SIDE):
+    """The window is MENU_SIDE wide, as on every page, and as tall as the page asks for."""
     width = panel[2] - panel[0] + 1
-    height = panel[3] - panel[1] + 1
-    expect(abs(width - MENU_SIDE) <= 4 and abs(height - MENU_SIDE) <= 4,
-           "%s the Menu window is %d x %d real pixels; it should be %d square (334 design"
-           " pixels at density 3)" % (where, width, height, MENU_SIDE))
+    tall = panel[3] - panel[1] + 1
+    expect(abs(width - MENU_SIDE) <= 4 and abs(tall - height) <= 4,
+           "%s the Menu window is %d x %d real pixels; it should be %d x %d (design pixels at"
+           " density 3)" % (where, width, tall, MENU_SIDE, height))
 
 
-@case("menu: the island's Menu button opens a 334 px square between the phone's bars")
+@case("menu: the island's Menu button opens a window between the phone's bars, tall enough for every entry")
 def menu_opens_upright():
     launch()
     tap(*UI.MENU)
     time.sleep(1.0)
     panel = menu_panel("menu-upright")
     expect(panel is not None, "tapping the island's Menu button opened no window")
-    expect_side(panel, "upright,")
-    # Centered between the clock bar and the navigation bar: 24 + (668 - 334) / 2 = 191 design
+    expect_box(panel, "upright,", MENU_HEIGHT)
+    # Centered between the clock bar and the navigation bar: 24 + (668 - 383) / 2 = 166.5 design
     # pixels down, 13 in from the left.
-    expect(abs(panel[1] - 3 * 191) <= 4 and abs(panel[0] - 3 * 13) <= 4,
+    expect(abs(panel[1] - 3 * 166.5) <= 4 and abs(panel[0] - 3 * 13) <= 4,
            "upright, the Menu window's corner is at (%d, %d); centered between the phone's bars"
-           " it would be at (%d, %d)" % (panel[0], panel[1], 3 * 13, 3 * 191))
+           " it would be at (%d, %d)" % (panel[0], panel[1], 3 * 13, 3 * 166.5))
 
 
-@case("menu: on its side the window is the same size, and clear of the clock")
+@case("menu: on its side the window is the same width, as tall as the phone has room for, and clear of the clock")
 def menu_opens_sideways():
     launch()
     try:
@@ -2379,15 +2617,15 @@ def menu_opens_sideways():
         time.sleep(1.0)
         panel = menu_panel("menu-sideways", sideways=True)
         expect(panel is not None, "tapping the island's Menu button on its side opened no window")
-        expect_side(panel, "on its side,")
-        # 336 design pixels below the clock bar, so the square has one to spare above and below:
-        # its top edge is at 25 design pixels, never under the clock at 0 to 24.
+        expect_box(panel, "on its side,", MENU_HEIGHT_SIDEWAYS)
+        # 336 design pixels below the clock bar, all of which the Menu takes: its top edge is at
+        # 24 design pixels, right below the clock at 0 to 24 and never under it.
         expect(panel[1] >= 72,
                "on its side the Menu window's top edge is at y=%d, under the clock bar that ends"
                " at 72" % panel[1])
-        expect(abs(panel[1] - 3 * 25) <= 4,
-               "on its side the Menu window's top edge is at y=%d; centered below the clock it"
-               " would be at %d" % (panel[1], 3 * 25))
+        expect(abs(panel[1] - 3 * 24) <= 4,
+               "on its side the Menu window's top edge is at y=%d; filling the height below the"
+               " clock it would be at %d" % (panel[1], 3 * 24))
     finally:
         set_rotation(0)
 

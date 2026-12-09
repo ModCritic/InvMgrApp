@@ -1,10 +1,10 @@
 InvMgr {version}: source for the third-party code in the installers
 
-The four Linux downloads (the .tar.gz, the AppImage, the .deb and the .rpm) and the Windows setup
-hold the same app: InvMgr's own jar, a Java runtime and the launcher that starts it, built for each
-system from the same source. The AppImage also holds the AppImage runtime, the small program at its
-front that mounts the rest. The Windows setup is made by Inno Setup, whose license asks for no
-source.
+The five Linux downloads (the .tar.gz, the AppImage, the .deb, the .rpm and the .pkg.tar.zst) and
+the Windows setup hold the same app: InvMgr's own jar, a Java runtime and the launcher that starts
+it, built for each system from the same source. The AppImage also holds the AppImage runtime, the
+small program at its front that mounts the rest. The Windows setup is made by Inno Setup, whose
+license asks for no source.
 
 InvMgr's own code is 0BSD. The app's source is the repository at tag v{version}, which GitHub's
 "Source code" links on the release page download, and the scripts that build the installers, with
@@ -16,7 +16,7 @@ The Java runtime and the launcher come from Eclipse Temurin 17.0.21+9, under GPL
 Classpath Exception. The runtime is Temurin's, cut down to the modules InvMgr uses by jlink;
 the launcher is jpackage's, its code unchanged (on Windows it gains InvMgr's icon and version).
 The .rpm's package scripts are jpackage's templates with the package's name and paths filled in;
-the .deb's are InvMgr's own.
+the .deb's are InvMgr's own; the .pkg.tar.zst has none.
 
 The AppImage runtime is release 20251108 of AppImage/type2-runtime, MIT licensed. It is built
 with libfuse 3.15.0 (LGPL-2.1) linked in statically, along with squashfuse, zstd, zlib, musl

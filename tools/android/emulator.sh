@@ -8,7 +8,7 @@
 #   tools/android/emulator.sh stop 36
 #   tools/android/emulator.sh list
 #
-# The number is the API level: 30 is Android 11, 31 is 12, 35 is 15, 36 is 16, 37 is 17.
+# The number is the API level: 29 is Android 10, 30 is Android 11, 31 is 12, 35 is 15, 36 is 16, 37 is 17.
 #
 # NO NETWORK. Each emulator runs inside a network namespace of its own that holds nothing but
 # a loopback interface, made with `unshare -rn` (no root needed). The emulator reaches the
@@ -42,9 +42,14 @@ die() { echo "emulator.sh: $*" >&2; exit 1; }
 # !rcEnc->featureInfo()->hasReadColorBufferDma", with emulator 37.1.11 and the canary 37.3.2, on
 # 37.0 and 37.2, on every renderer, and with GLDMA, GLDMA2 and GLAsyncSwap off (2026-09-29/30).
 # InvMgr starts and draws there, and little more can be tested.
+#
+# ⚠ ANDROID 10 (29) HAS NOTHING TO RUN INVMGR WITH. Its x86_64 image carries no ARM translation
+# (ro.product.cpu.abilist reads x86_64,x86, read 2026-11-21), and the app's code is 64-bit ARM
+# only. It is there for Android's own parts, such as the file picker, reached with
+# `adb shell am start` and an intent shaped like the app's.
 image_for() {
     case "$1" in
-        3[0-6]) echo "system-images;android-$1;google_apis;x86_64" ;;
+        29|3[0-6]) echo "system-images;android-$1;google_apis;x86_64" ;;
         37)     echo "system-images;android-37.2;google_apis_ps16k;x86_64" ;;
         *)      die "no image chosen for API $1; add it to image_for" ;;
     esac

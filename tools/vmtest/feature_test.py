@@ -33,9 +33,13 @@ SET_ROOM, LAYER_COLLISION, SAVE, LOAD, THREE_D, ADD, UNDO, FIT, PLAN, MENU = (
 MENU_IN_METRIC = (1006, 20)
 NAME, CONFIRM, CANCEL = (1375, 670), (1437, 825), (1348, 825)
 SLOT = [(1263, 615), (1297, 615), (1331, 615)]
-PRESET_NAME, PRESET_SAVE = (1400, 662), (1448, 819)
+# Save Preset: since it gained the voice keywords row (2026-11-21), grayed out with a line under
+# it while Voice Command is off, as it is on a fresh install. Measured 2026-11-27.
+PRESET_NAME, PRESET_SAVE = (1400, 631), (1448, 849)
 METRIC, ABOUT, MENU_CLOSE = (1280, 634), (1280, 748), (1414, 586)
-EDIT_OK = (1456, 818)
+# Edit Item: since it gained a presets row (2026-11-21) it is taller than Add Item, and its
+# fields sit lower. Measured on its screenshot, 2026-11-27.
+EDIT_NAME, EDIT_OK = (1400, 680), (1456, 837)
 SEARCH, SEARCH_CLEAR, EXPORT = (2460, 94), (2540, 94), (2540, 58)
 SLIDER_X, SLIDER_TOP, SLIDER_BOTTOM = 44, 76, 1400
 
@@ -160,10 +164,15 @@ def saturated(im, box=None):
 
 
 def list_rows(im):
-    """How many item rows the list shows, counted by their color dots."""
+    """How many item rows the list shows, counted by their color dots. A dot pixel is one that
+    stands out from the row's own background just left of the dot, which also holds a selected
+    row's highlight. A saturation test missed a planned row: its dot is drawn at 45% opacity, and
+    with a dark random color it was too dull to count (Fedora, 2026-12-09: 2 rows of 3)."""
+    px = im.convert("RGB").load()
     rows, last = 0, -10
     for y in range(110, 1400):
-        hit = any(saturated(im, (x, y, x + 1, y + 1)) for x in range(2390, 2400, 2))
+        background = px[2384, y]
+        hit = any(max(abs(a - b) for a, b in zip(px[x, y], background)) > 12 for x in range(2390, 2400, 2))
         if hit and y - last > 12:
             rows += 1
         if hit:
@@ -208,7 +217,7 @@ def main():
 
     double_click(*center(item(s, "Movies")), settle=1.2)
     shot("edit-dialog")
-    click(*NAME, settle=0.2)
+    click(*EDIT_NAME, settle=0.2)
     key("a", 0.1, ("Control_L",))
     type_text("Films", 0.03)
     click(*EDIT_OK, settle=1.2)

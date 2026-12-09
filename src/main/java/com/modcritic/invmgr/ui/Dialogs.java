@@ -150,6 +150,7 @@ public final class Dialogs {
                 + TouchType.dialogInputPaddingH() + " " + TouchType.dialogInputPaddingV() + " "
                 + TouchType.dialogInputPaddingH() + ";");
         limitLength(field, maxLength);
+        TouchTextEditing.install(field);
         return field;
     }
 

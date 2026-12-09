@@ -38,7 +38,7 @@ HEADER = "# Written by tools/licenses/notices.py from tools/licenses/notices.tom
 
 
 def expand(spec, sources):
-    spec = spec.replace("{sources}", str(sources))
+    spec = spec.replace("{sources}", str(sources)).replace("{repo}", str(REPO))
     for key, value in PLACES.items():
         spec = spec.replace("{" + key + "}", value)
     return spec

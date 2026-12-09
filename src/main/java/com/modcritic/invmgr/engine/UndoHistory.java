@@ -71,6 +71,15 @@ public final class UndoHistory {
     /**
      * Undoes the most recent action.
      *
+     * <p><b>While Layer Collision is off, the undo ends with {@link Stacking#settleAllBaseHeights}.</b>
+     * An entry recorded while Layer Collision was on brings back that moment's heights and drag
+     * orders, and that moment's drag orders can disagree with its heights: a box pushed under
+     * another's overhang has the higher drag order, and the next restack would lift it onto
+     * the box it is under. Settling renumbers the drag orders to match the heights. For an
+     * entry recorded while Layer Collision was off the drag orders already agree with the
+     * heights, so settling changes no height; only the numbers. With Layer Collision on,
+     * heights stay frozen for every cause, undo included, so nothing settles.
+     *
      * @return the message to show, including {@value #NOTHING_TO_UNDO} when the history is empty.
      *     The caller redraws afterwards; this only changes the data.
      */
@@ -79,7 +88,14 @@ public final class UndoHistory {
             return NOTHING_TO_UNDO;
         }
         UndoEntry entry = entries.removeLast();
+        String message = reverse(state, entry);
+        if (!state.layerCollision) {
+            Stacking.settleAllBaseHeights(state);
+        }
+        return message;
+    }
 
+    private String reverse(AppState state, UndoEntry entry) {
         // Each branch names the item in its own message, because "Undone." tells you nothing when
         // you are several steps back and trying to work out what you just reversed.
         if (entry instanceof UndoEntry.Added added) {

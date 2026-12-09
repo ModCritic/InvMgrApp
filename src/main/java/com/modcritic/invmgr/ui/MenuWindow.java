@@ -1,21 +1,28 @@
 package com.modcritic.invmgr.ui;
 
+import com.modcritic.invmgr.engine.Conform;
 import com.modcritic.invmgr.model.AppState;
+import com.modcritic.invmgr.model.Item;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.ContentDisplay;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -34,8 +41,9 @@ import javafx.scene.text.Font;
  * <p>The entries: <b>Metric</b>, the Units button's job moved out of the bar, and <b>Theme</b>,
  * drawn gray with "coming soon" until themes exist to switch between. <b>Reset Room</b>, in the
  * red the app keeps for things that cannot be undone, hands over to {@link ResetRoomDialog}.
- * <b>About</b> opens the app's information pages, and <b>Settings</b> is shown only on a phone,
- * because its one option only means anything there. <b>Feedback</b> was added on 2026-09-26. Only
+ * <b>About</b> opens the app's information pages. <b>Settings</b> holds Invert look and pan
+ * and Voice Command, and on a phone the system bars too; until Voice Command came to the desktop on
+ * 2026-11-11 it was shown only on a phone. <b>Feedback</b> was added on 2026-09-26. Only
  * entries that work are ever shown; see {@link TopBar}'s class comment on inert buttons.
  *
  * <h2>Pages</h2>
@@ -48,16 +56,19 @@ import javafx.scene.text.Font;
  * on a phone. On the Menu itself they close the window. The {@code ×} closes it from any page, and
  * it always opens on the Menu.
  *
- * <h2>One box, always the same size</h2>
+ * <h2>One box, the same width on every page</h2>
  *
- * <p>The window is a fixed square, and later pages (Settings, About) replace what is in it rather
- * than opening a second window on top. That is the user's rule, so that a translucent theme later
- * can never show one window through another. Fixed size is also what lets a replacement page land
- * exactly where the Menu was.
+ * <p>Later pages (Settings, About) replace what is in the window rather than opening a second window
+ * on top. That is the user's rule, so that a translucent theme later can never show one window
+ * through another.
  *
- * <p>On a desktop the square is {@link Tokens#MENU_WINDOW_SIDE}, 334 px. On a phone it is worked out
- * from the screen by {@link #phoneSide}, which comes to the same 334 on the test phone either way
- * up.
+ * <p>The width never changes. On a desktop it is {@link Tokens#MENU_WINDOW_SIDE}, 334 px; on a phone
+ * it is worked out from the screen by {@link #phoneSide}, which comes to the same 334 on the test
+ * phone either way up. Most pages are that tall as well, a square. Two are taller, on the user's
+ * word of 2026-11-21: the Menu itself, tall enough that all its entries show without scrolling,
+ * and Settings, about 40 percent taller than the square. Neither grows past the screen; on a phone
+ * on its side there is barely room for the square, so both scroll there as before. The window
+ * stays centered, so its title row moves when the height does. See {@link #pageHeight}.
  *
  * <h2>Closing it</h2>
  *
@@ -78,11 +89,25 @@ public final class MenuWindow extends ModalDialog {
     private Runnable onResetRoom = () -> { };
     private Consumer<String> onOpenLink = url -> { };
     private Consumer<Boolean> onHideSystemBars = hidden -> { };
+    private Consumer<Boolean> onVoiceCommand = on -> { };
+    private Consumer<Boolean> onInvertLookAndPan = on -> { };
     private Consumer<String> onFeedbackByEmail = message -> { };
     private Consumer<String> onFeedbackByIssue = message -> { };
 
     /** Whether the bars are hidden now, as the app last said. The toggle shows this. */
     private boolean barsHidden;
+
+    /** Whether Voice Command is on, as the app last said. */
+    private boolean voiceOn;
+
+    /** Whether a drag in the 3D view pulls the room along, as the app last said. On by default. */
+    private boolean lookInverted = true;
+
+    /**
+     * Whether this device has a touchscreen, as far as the app can tell: always on a phone, and on a
+     * desktop once a touch has arrived. Without one the Invert look and pan switch is grayed out.
+     */
+    private boolean touchscreenFound;
 
     /** Which page the square is showing. Each page below MENU goes back to the one it came from. */
     enum Page {
@@ -129,9 +154,44 @@ public final class MenuWindow extends ModalDialog {
     /** What happened to the last message: handed to which app, or why not. */
     private final Label feedbackResult = new Label();
 
-    /** Null off the phone, where there is nothing to set yet. */
     private final Button settingsEntry;
     private final Button hideBars = toggleButton();
+    private final Button voiceCommand = toggleButton();
+    private final Button invertLookAndPan = toggleButton();
+    private final Label invertName = new Label("Invert look and pan");
+    /** Under the switch while it is grayed out, saying why; empty, and so hidden, otherwise. */
+    private final Label invertMessage = new Label();
+    /** Why Voice Command could not be switched on, when it could not. Empty otherwise. */
+    private final Label voiceMessage = new Label();
+    /**
+     * The desktop's microphone for Voice Command: "System default" and then every input device
+     * that can record, asked afresh each time Settings opens, since a headset can come and go. Its
+     * items are Java Sound's names, which are what Settings saves; each is shown by its label.
+     */
+    private final ComboBox<String> voiceInput = new ComboBox<>();
+    /** The heading above it, which says when the list is still being looked up. */
+    private final Label voiceInputHeading = new Label(INPUT_HEADING);
+    private Supplier<CompletableFuture<List<DesktopMicrophone.Input>>> inputDevices =
+            () -> CompletableFuture.completedFuture(List.of());
+    /** The devices the last lookup found, shown at once while the next one runs; null before the first. */
+    private List<DesktopMicrophone.Input> knownInputs;
+    /** What each device in the dropdown is shown as, by its name. */
+    private final Map<String, String> inputLabels = new LinkedHashMap<>();
+    private Consumer<String> onVoiceInput = name -> { };
+    /** The input device chosen, by name; blank for the system's default. */
+    private String voiceInputName = "";
+
+    /**
+     * Settings' "How conformable should items be?": one choice per entry of
+     * {@link AppState#CONFORM_TOLERANCES_IN}, in its order. A room setting, kept in the room file.
+     */
+    private final ComboBox<String> conformChoice = new ComboBox<>();
+    /** "Only items with this in the ID become conformable:", grayed out while the choice is Not. */
+    private final TextField conformIdField =
+            Dialogs.textInput(0, TouchType.menuFont(), Item.MAX_CUSTOM_ID_LENGTH);
+    private Runnable onConformChanged = () -> { };
+    /** True while the two are being set from the room, so that does not count as a change. */
+    private boolean showingConform;
 
     private final Button sourceCode;
     private final Button privacy;
@@ -157,6 +217,9 @@ public final class MenuWindow extends ModalDialog {
     private final Node feedbackNoticeBody;
     private final Node feedbackBody;
 
+    /** The Menu page's entries, whose height decides how tall that page has to be. */
+    private final VBox menuEntries;
+
     /** The label on the right of the Metric entry, which reads "on" or "off". */
     private final Label metricState = rightLabel("", TouchType.menuFont());
 
@@ -179,6 +242,11 @@ public final class MenuWindow extends ModalDialog {
             onMetric.run();
             refresh();
         });
+        if (!Device.isTouch()) {
+            // Lifted under the pointer while off, like the bar's toggles; on, its green stays.
+            metric.setOnMouseEntered(event -> styleMetric(true));
+            metric.setOnMouseExited(event -> styleMetric(false));
+        }
         theme = inertEntry("Theme", "coming soon");
 
         about = plainEntry("About", "›");
@@ -189,19 +257,22 @@ public final class MenuWindow extends ModalDialog {
         resetRoom = entry("Reset Room", rightLabel("", TouchType.menuFont()));
         styleEntry(resetRoom, Tokens.BUTTON_DANGER_BG, Tokens.BUTTON_DANGER_BORDER,
                 Tokens.TEXT_PRIMARY);
+        if (!Device.isTouch()) {
+            // The original's red under the pointer for a button that deletes (.danger:hover).
+            resetRoom.setOnMouseEntered(event -> styleEntry(resetRoom, Tokens.BUTTON_DANGER_BG_HOVER,
+                    Tokens.BUTTON_DANGER_BORDER, Tokens.TEXT_PRIMARY));
+            resetRoom.setOnMouseExited(event -> styleEntry(resetRoom, Tokens.BUTTON_DANGER_BG,
+                    Tokens.BUTTON_DANGER_BORDER, Tokens.TEXT_PRIMARY));
+        }
         resetRoom.setOnAction(event -> {
             hide();
             onResetRoom.run();
         });
 
         VBox entries = new VBox(Tokens.MENU_ENTRY_GAP, metric, theme);
-        if (Device.isAndroid()) {
-            settingsEntry = plainEntry("Settings", "›");
-            settingsEntry.setOnAction(event -> showPage(Page.SETTINGS));
-            entries.getChildren().add(settingsEntry);
-        } else {
-            settingsEntry = null;
-        }
+        settingsEntry = plainEntry("Settings", "›");
+        settingsEntry.setOnAction(event -> showPage(Page.SETTINGS));
+        entries.getChildren().add(settingsEntry);
         feedback = plainEntry("Feedback", "›");
         feedback.setOnAction(event -> showPage(Page.FEEDBACK_NOTICE));
         entries.getChildren().addAll(feedback, about, resetRoom);
@@ -210,6 +281,8 @@ public final class MenuWindow extends ModalDialog {
         // SCROLLBAR, which on a phone is ScrollHint's, since JavaFX draws none there until a
         // finger is already scrolling.
         menuBody = scrolling(Tokens.MENU_ENTRY_GAP, entries.getChildren().toArray(Node[]::new));
+        // scrolling moves the entries into a column of its own, inside the scroll pane.
+        menuEntries = (VBox) metric.getParent();
 
         feedbackOk.setOnAction(event -> showPage(Page.FEEDBACK));
         feedbackNoticeBody = scrolling(Tokens.MENU_PROSE_GAP,
@@ -249,16 +322,56 @@ public final class MenuWindow extends ModalDialog {
                 Dialogs.buttonRow(byIssue, byEmail), feedbackResult);
 
         hideBars.setOnAction(event -> onHideSystemBars.accept(!barsHidden));
-        Label hideBarsName = new Label("Hide system bars");
-        hideBarsName.setFont(Font.font(Tokens.FONT_FAMILY, TouchType.menuFont()));
-        textColor(hideBarsName, Tokens.TEXT_DIALOG_LABEL);
-        Region hideBarsGap = new Region();
-        HBox.setHgrow(hideBarsGap, Priority.ALWAYS);
-        HBox hideBarsRow = new HBox(Tokens.MENU_ENTRY_GAP, hideBarsName, hideBarsGap, hideBars);
-        hideBarsRow.setAlignment(Pos.CENTER_LEFT);
-        settingsBody = scrolling(Tokens.MENU_PROSE_GAP, hideBarsRow, prose(HIDE_BARS_NOTE,
-                Tokens.TEXT_ID_LABEL));
+        HBox hideBarsRow = switchRow(new Label("Hide system bars"), hideBars);
+        invertLookAndPan.setOnAction(event -> onInvertLookAndPan.accept(!lookInverted));
+        HBox invertRow = switchRow(invertName, invertLookAndPan);
+        Label invertNote = prose(INVERT_NOTE, Tokens.TEXT_ID_LABEL);
+        invertMessage.setFont(Font.font(Tokens.FONT_FAMILY, TouchType.menuPageProseFont()));
+        invertMessage.setWrapText(true);
+        textColor(invertMessage, Tokens.TEXT_PRIMARY);
+        invertMessage.managedProperty().bind(invertMessage.textProperty().isNotEmpty());
+        invertMessage.visibleProperty().bind(invertMessage.textProperty().isNotEmpty());
+        voiceCommand.setOnAction(event -> onVoiceCommand.accept(!voiceOn));
+        HBox voiceRow = switchRow(new Label("Voice Command"), voiceCommand);
+        voiceMessage.setFont(Font.font(Tokens.FONT_FAMILY, TouchType.menuPageProseFont()));
+        voiceMessage.setWrapText(true);
+        textColor(voiceMessage, Tokens.TEXT_PRIMARY);
+        voiceMessage.managedProperty().bind(voiceMessage.textProperty().isNotEmpty());
+        voiceMessage.visibleProperty().bind(voiceMessage.textProperty().isNotEmpty());
+        Node conformGroup = conformGroup();
+        Label conformNote = prose(CONFORM_NOTE, Tokens.TEXT_ID_LABEL);
+        if (Device.isAndroid()) {
+            settingsBody = scrolling(Tokens.MENU_PROSE_GAP, hideBarsRow, prose(HIDE_BARS_NOTE,
+                    Tokens.TEXT_ID_LABEL), invertRow, invertMessage, invertNote, voiceRow, voiceMessage,
+                    prose(VOICE_NOTE, Tokens.TEXT_ID_LABEL), conformGroup, conformNote);
+        } else {
+            // A desktop has no system bars to hide, and picks its microphone here instead.
+            voiceInputHeading.setFont(Font.font(Tokens.FONT_FAMILY, TouchType.menuFont()));
+            textColor(voiceInputHeading, Tokens.TEXT_DIALOG_LABEL);
+            voiceInput.getStyleClass().add("voice-input");
+            voiceInput.setMaxWidth(Double.MAX_VALUE);
+            voiceInput.setCellFactory(list -> inputCell(inputLabels));
+            SteadyTapCells.install(voiceInput);
+            voiceInput.setButtonCell(inputCell(inputLabels));
+            pinHeight(voiceInput, TouchType.menuEntryHeight());
+            voiceInput.setOnAction(event -> {
+                String chosen = voiceInput.getValue();
+                if (chosen == null) {
+                    return;
+                }
+                voiceInputName = SYSTEM_DEFAULT.equals(chosen) ? "" : chosen;
+                onVoiceInput.accept(voiceInputName);
+            });
+            inputDevices = DesktopMicrophone::lookUp;
+            // Where a phone has the bars, a desktop starts with the switch a touchscreen needs.
+            settingsBody = scrolling(Tokens.MENU_PROSE_GAP, invertRow, invertMessage, invertNote,
+                    voiceRow, voiceMessage, new VBox(Tokens.MENU_ENTRY_GAP, voiceInputHeading, voiceInput),
+                    prose(VOICE_NOTE_DESKTOP, Tokens.TEXT_ID_LABEL), conformGroup, conformNote);
+        }
         refreshHideBars();
+        refreshVoiceCommand();
+        refreshInvertLookAndPan();
+        showConform();
 
         sourceCode = linkEntry("Source code", AppInfo.RELEASE_URL);
         privacy = plainEntry("Privacy policy", "›");
@@ -337,6 +450,141 @@ public final class MenuWindow extends ModalDialog {
         refreshHideBars();
     }
 
+    /**
+     * What the Voice Command switch does. The app points it at its own setting, which asks Android
+     * for the microphone when switching on, saves the choice, and then tells this window through
+     * {@link #setVoiceCommand} and, when the microphone was refused, {@link #setVoiceCommandMessage}.
+     */
+    public void setOnVoiceCommand(Consumer<Boolean> handler) {
+        this.onVoiceCommand = handler == null ? on -> { } : handler;
+    }
+
+    /** Shows whether Voice Command is on now. */
+    public void setVoiceCommand(boolean on) {
+        this.voiceOn = on;
+        refreshVoiceCommand();
+    }
+
+    /**
+     * What the Invert look and pan switch does. The app points it at its own setting, which hands
+     * the choice to the 3D view, saves it, and then tells this window through
+     * {@link #setInvertLookAndPan}.
+     */
+    public void setOnInvertLookAndPan(Consumer<Boolean> handler) {
+        this.onInvertLookAndPan = handler == null ? on -> { } : handler;
+    }
+
+    /** Shows whether a drag in the 3D view pulls the room along now. */
+    public void setInvertLookAndPan(boolean inverted) {
+        this.lookInverted = inverted;
+        refreshInvertLookAndPan();
+    }
+
+    /**
+     * Grays out the Invert look and pan switch without a touchscreen, and brings it back once there
+     * is one. The app says yes at once on a phone, and on a desktop when the first touch arrives.
+     */
+    public void setTouchscreenFound(boolean found) {
+        this.touchscreenFound = found;
+        refreshInvertLookAndPan();
+    }
+
+    /**
+     * What choosing a microphone does: the app saves the name, blank for the system's default. A
+     * desktop's Settings only.
+     */
+    public void setOnVoiceInput(Consumer<String> handler) {
+        this.onVoiceInput = handler == null ? name -> { } : handler;
+    }
+
+    /**
+     * Which microphone is chosen, by name; blank for the system's default. Shown when Settings
+     * next opens: building the list asks the sound system for every device, which nothing should
+     * do at every launch when Voice Command may be off.
+     */
+    public void setVoiceInput(String name) {
+        voiceInputName = name == null ? "" : name;
+        if (page == Page.SETTINGS) {
+            refillVoiceInput();
+        }
+    }
+
+    /** Where the list of microphones comes from; the tests stand in for the computer's. */
+    void setInputDevices(Supplier<CompletableFuture<List<DesktopMicrophone.Input>>> devices) {
+        this.inputDevices = devices;
+        if (page == Page.SETTINGS) {
+            refillVoiceInput();
+        }
+    }
+
+    /** The microphone dropdown's heading, and the same while the first lookup is under way. */
+    static final String INPUT_HEADING = "Microphone";
+    static final String INPUT_HEADING_LOOKING = "Microphone (looking...)";
+
+    /**
+     * Fills the microphone dropdown with what the last lookup found, at once, and asks for a fresh
+     * list, which replaces it when it comes. The lookup runs off the app's thread, since on some
+     * computers it takes half a minute; before the first one ends the heading says it is looking.
+     */
+    private void refillVoiceInput() {
+        if (Device.isAndroid()) {
+            return;
+        }
+        fillVoiceInput();
+        if (knownInputs == null) {
+            voiceInputHeading.setText(INPUT_HEADING_LOOKING);
+        }
+        inputDevices.get().whenComplete((inputs, error) -> Platform.runLater(() -> {
+            if (error != null) {
+                System.err.println("InvMgr: looking for microphones failed: " + error);
+            }
+            knownInputs = error == null ? inputs : List.of();
+            voiceInputHeading.setText(INPUT_HEADING);
+            fillVoiceInput();
+        }));
+    }
+
+    /**
+     * Puts "System default" and the known microphones in the dropdown and selects the one chosen.
+     * A microphone chosen earlier and now unplugged stays in the list and selected, shown by its
+     * saved name, since it is still what is saved; Voice Command records from the default until it
+     * is back.
+     */
+    private void fillVoiceInput() {
+        inputLabels.clear();
+        inputLabels.put(SYSTEM_DEFAULT, SYSTEM_DEFAULT);
+        for (DesktopMicrophone.Input input : knownInputs == null ? List.<DesktopMicrophone.Input>of() : knownInputs) {
+            inputLabels.put(input.name(), input.label());
+        }
+        List<String> names = new ArrayList<>(inputLabels.keySet());
+        if (!voiceInputName.isEmpty() && !names.contains(voiceInputName)) {
+            names.add(voiceInputName);
+        }
+        voiceInput.getItems().setAll(names);
+        voiceInput.setValue(voiceInputName.isEmpty() ? SYSTEM_DEFAULT : voiceInputName);
+    }
+
+    /**
+     * A line in the microphone dropdown, in the menu's own type, showing the device's label, or its
+     * saved name when it is not plugged in. Colors are in canvas.css.
+     */
+    private static ListCell<String> inputCell(Map<String, String> labels) {
+        ListCell<String> cell = new ListCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty ? null : labels.getOrDefault(item, item));
+            }
+        };
+        cell.setFont(Font.font(Tokens.FONT_FAMILY, TouchType.menuPageProseFont()));
+        return cell;
+    }
+
+    /** A line under the switch saying why it did not switch on; empty hides it. */
+    public void setVoiceCommandMessage(String message) {
+        voiceMessage.setText(message == null ? "" : message);
+    }
+
     /** What the Feedback entry says first, before the message box. */
     static final String FEEDBACK_NOTICE = "Sending feedback needs the internet. InvMgr never"
             + " goes online itself: it hands your message to your mail app or your browser, and"
@@ -371,13 +619,100 @@ public final class MenuWindow extends ModalDialog {
     static final String HIDE_BARS_NOTE = "Hides the clock and battery bar and the navigation"
             + " bar. Swipe in from the edge a bar was on to see them for a moment.";
 
+    /**
+     * Under the Voice Command switch: how to use it, and where the sound goes. The user's wording,
+     * 2026-11-11. "Is not saved" was checked against the code that day: the app keeps the
+     * microphone's sound in memory only until the recognizer has it, and the recognizer's one
+     * option for writing its input to a file is never set.
+     */
+    static final String VOICE_NOTE = "Triple-tapping on an empty part of the room starts listening"
+            + " to add an item. Say the name, width, length, and height in that order, plus \"ID\""
+            + " then its ID, if it has one. Audio recorded is only used within this app and goes"
+            + " nowhere else, and is not saved.";
+
+    /**
+     * The same note on a desktop, where the microphone button beside Menu starts listening: the
+     * user's wording of 2026-11-11 with its first sentence changed to match.
+     */
+    /** The heading above the conformable dropdown. The user's wording, 2026-11-21. */
+    static final String CONFORM_HEADING = "How conformable should items be?";
+
+    /** The heading above the ID box. The user's wording, 2026-11-21. */
+    static final String CONFORM_ID_HEADING = "Only items with this in the ID become conformable:";
+
+    /** The dropdown's choices, one per {@link AppState#CONFORM_TOLERANCES_IN} in its order. */
+    static final List<String> CONFORM_CHOICES =
+            List.of("Not", "Within 1/8\"", "Within 1/4\"", "Within 1/2\"");
+
+    /** Under the two, the mockup's wording as the user corrected it on 2026-11-21. */
+    static final String CONFORM_NOTE = "Items that press into each other by up to this much, side by"
+            + " side, stay side by side instead of one climbing onto the other. Blank means every"
+            + " item; anything typed means only items whose ID contains it.";
+
+    static final String VOICE_NOTE_DESKTOP = "The microphone button beside Menu starts listening to"
+            + " add an item. Say the name, width, length, and height in that order, plus \"ID\" then"
+            + " its ID, if it has one. Audio recorded is only used within this app and goes nowhere"
+            + " else, and is not saved.";
+
+    /**
+     * Under the Invert look and pan switch. The wording the user approved on the mockup,
+     * 2026-11-21.
+     */
+    static final String INVERT_NOTE = "In the 3D view, a drag pulls the room along with your"
+            + " finger: drag left and you turn right. Off, you turn and slide the way you drag."
+            + " Pinch is the same either way.";
+
+    /**
+     * Above that note on a desktop that has sent no touch yet, while the switch is grayed out. "Yet",
+     * because the first touch on the screen turns it on.
+     */
+    static final String NO_TOUCHSCREEN = "No touchscreen found yet.";
+
+    /** What the microphone dropdown shows for the system's own default microphone. */
+    static final String SYSTEM_DEFAULT = "System default";
+
+    private void refreshVoiceCommand() {
+        showSwitch(voiceCommand, voiceOn);
+    }
+
     private void refreshHideBars() {
-        hideBars.setText(barsHidden ? "On" : "Off");
-        if (barsHidden) {
-            styleButton(hideBars, Tokens.TOGGLE_METRIC_BG, Tokens.TOGGLE_METRIC_BORDER,
+        showSwitch(hideBars, barsHidden);
+    }
+
+    /**
+     * Shows the Invert look and pan switch: On or Off in the usual colors with a touchscreen, and
+     * without one the same words in the gray of the Theme entry, which cannot be pressed.
+     *
+     * <p>Disabled rather than only drawn gray, so nothing can press it, and with JavaFX's own
+     * dimming of a disabled control canceled by an inline {@code -fx-opacity}: it would otherwise
+     * fade the gray to 40 percent, the smudge {@link #inertEntry} explains.
+     */
+    private void refreshInvertLookAndPan() {
+        if (touchscreenFound) {
+            showSwitch(invertLookAndPan, lookInverted);
+            textColor(invertName, Tokens.TEXT_DIALOG_LABEL);
+            invertMessage.setText("");
+        } else {
+            invertLookAndPan.setText(lookInverted ? "On" : "Off");
+            styleButton(invertLookAndPan, Tokens.DIALOG_BG, Tokens.MENU_INERT_BORDER,
+                    Tokens.MENU_INERT_TEXT, Tokens.MENU_ENTRY_PADDING_H);
+            invertLookAndPan.setStyle(invertLookAndPan.getStyle() + "-fx-opacity: 1;");
+            textColor(invertName, Tokens.MENU_INERT_TEXT);
+            invertMessage.setText(NO_TOUCHSCREEN);
+        }
+        invertLookAndPan.setDisable(!touchscreenFound);
+    }
+
+    /**
+     * A Settings switch's look: "On" in the Metric entry's green, or "Off" in the toggles' gray.
+     */
+    private static void showSwitch(Button button, boolean on) {
+        button.setText(on ? "On" : "Off");
+        if (on) {
+            styleButton(button, Tokens.TOGGLE_METRIC_BG, Tokens.TOGGLE_METRIC_BORDER,
                     Tokens.TOGGLE_METRIC_TEXT, Tokens.MENU_ENTRY_PADDING_H);
         } else {
-            styleButton(hideBars, Tokens.BUTTON_TOGGLE_BG, Tokens.CONTROL_BORDER,
+            styleButton(button, Tokens.BUTTON_TOGGLE_BG, Tokens.CONTROL_BORDER,
                     Tokens.TEXT_PRIMARY, Tokens.MENU_ENTRY_PADDING_H);
         }
     }
@@ -395,6 +730,25 @@ public final class MenuWindow extends ModalDialog {
     public void setState(AppState newState) {
         this.state = newState;
         refresh();
+        showConform();
+    }
+
+    /**
+     * What a change to how conformable items are does. The window has already written it into the
+     * room; the app points this at restacking the room and redrawing it.
+     */
+    public void setOnConformChanged(Runnable handler) {
+        this.onConformChanged = handler == null ? () -> { } : handler;
+    }
+
+    /** Sets the two conformable controls from the room, without that counting as a change. */
+    private void showConform() {
+        showingConform = true;
+        int chosen = Math.max(0, AppState.CONFORM_TOLERANCES_IN.indexOf(state.conformTolerance_in));
+        conformChoice.getSelectionModel().select(chosen);
+        conformIdField.setText(state.conformIdFilter);
+        conformIdField.setDisable(chosen == 0);
+        showingConform = false;
     }
 
     /**
@@ -431,31 +785,93 @@ public final class MenuWindow extends ModalDialog {
     }
 
     /**
-     * Sizes the square and keeps it clear of the phone's bars.
+     * Sizes the window for the page it shows and keeps it clear of the phone's bars.
      *
-     * <p>Called on show, and again by the app on every rotation, because turning the phone moves
-     * the navigation bar and changes the space the window is centered in.
+     * <p>Called on show, on every change of page, and again by the app on every rotation, because
+     * turning the phone moves the navigation bar and changes the space the window is centered in.
      */
     public void relayout() {
         double side = side();
-        VBox box = content();
-        box.setMinSize(side, side);
-        box.setPrefSize(side, side);
-        box.setMaxSize(side, side);
-
         SystemInsets now = Device.isTouch() ? insets.get() : SystemInsets.NONE;
+        double room = Device.isTouch()
+                ? host.getHeight() - now.top() - now.bottom()
+                : host.getHeight() - 2 * Tokens.MENU_WINDOW_SIDE_MARGIN;
+        double height = pageHeight(page, side, page == Page.MENU ? menuNeeds() : 0, room);
+        VBox box = content();
+        box.setMinSize(side, height);
+        box.setPrefSize(side, height);
+        box.setMaxSize(side, height);
+
         setSafeArea(new Insets(now.top(), now.right(), now.bottom(), now.left()));
+    }
+
+    /**
+     * How tall the window is on this page: a square for most, and taller for the Menu and for
+     * Settings, as far as the screen has room.
+     *
+     * <ul>
+     *   <li><b>The Menu</b>: tall enough to show every entry without scrolling ({@code menuNeeds}),
+     *       and never shorter than the square.
+     *   <li><b>Settings</b>: {@link Tokens#MENU_SETTINGS_HEIGHT_SHARE} times the square, rounded to
+     *       a whole pixel: 468 on the test phone and on a desktop.
+     *   <li><b>Everything else</b>: the square.
+     * </ul>
+     *
+     * <p>{@code room} is the height the screen has for it. Neither taller page grows past that, but
+     * no page is ever shorter than the square, which is what every page was before and which
+     * {@link #phoneSide} already fits to the screen. On the test phone on its side the room is 336,
+     * so there the Menu and Settings come out 336 tall and scroll.
+     *
+     * <p>Pure, so the rule can be checked at any size without a window.
+     */
+    static double pageHeight(Page page, double side, double menuNeeds, double room) {
+        double wanted = switch (page) {
+            case MENU -> Math.ceil(menuNeeds);
+            case SETTINGS -> Math.round(side * Tokens.MENU_SETTINGS_HEIGHT_SHARE);
+            default -> side;
+        };
+        return Math.max(side, Math.min(wanted, Math.floor(room)));
+    }
+
+    /**
+     * How tall the window has to be for the Menu page to show all its entries without scrolling:
+     * the window's padding and border, the title row with its margin, the gap below it, and the
+     * entries themselves. Measured off the nodes rather than added up from tokens, so an entry
+     * added later is counted without anyone remembering to.
+     *
+     * <p>The title row is rebuilt on every page change, so its size is only known once CSS has
+     * given its label and buttons their skins; {@code applyCss} does that now. Before the window is
+     * in a scene it does nothing and the row measures 0, which only ever happens while the
+     * constructor runs, before anything is on screen.
+     */
+    private double menuNeeds() {
+        VBox box = content();
+        box.applyCss();
+        Node title = box.getChildren().get(0);
+        Insets margin = VBox.getMargin(title);
+        double titleMargin = margin == null ? 0 : margin.getTop() + margin.getBottom();
+        return box.snappedTopInset() + box.snappedBottomInset() + title.prefHeight(-1) + titleMargin
+                + box.getSpacing() + menuEntries.prefHeight(-1);
     }
 
     /** Redraws the Metric entry from the room's own switch. */
     public void refresh() {
-        boolean on = state.metricMode;
-        metricState.setText(on ? "on" : "off");
-        if (on) {
+        metricState.setText(state.metricMode ? "on" : "off");
+        // Pressing it leaves the pointer on it, so switching it off shows it lifted at once.
+        styleMetric(!Device.isTouch() && metric.isHover());
+    }
+
+    /**
+     * The Metric entry's colors: its green while on, whatever the pointer does, as the bar's toggles
+     * keep theirs; off, the toggles' gray, lifted to the hover gray under the pointer.
+     */
+    private void styleMetric(boolean hovered) {
+        if (state.metricMode) {
             styleEntry(metric, Tokens.TOGGLE_METRIC_BG, Tokens.TOGGLE_METRIC_BORDER,
                     Tokens.TOGGLE_METRIC_TEXT);
         } else {
-            styleEntry(metric, Tokens.BUTTON_TOGGLE_BG, Tokens.CONTROL_BORDER, Tokens.TEXT_PRIMARY);
+            styleEntry(metric, hovered ? Tokens.BUTTON_BG_HOVER : Tokens.BUTTON_TOGGLE_BG,
+                    Tokens.CONTROL_BORDER, Tokens.TEXT_PRIMARY);
         }
     }
 
@@ -521,8 +937,8 @@ public final class MenuWindow extends ModalDialog {
     /**
      * Puts a page in the square, replacing whatever was there: a title row, then the page's body.
      *
-     * <p>Replacing rather than stacking is the window's rule (see the class comment), and it is
-     * also why the square never changes size between pages.
+     * <p>Replacing rather than stacking is the window's rule (see the class comment). The width stays
+     * the same; the height is the new page's own, from {@link #pageHeight}.
      */
     private void showPage(Page next) {
         page = next;
@@ -543,12 +959,17 @@ public final class MenuWindow extends ModalDialog {
             case FEEDBACK -> feedbackBody;
         };
         content().getChildren().setAll(titleRow(next != Page.MENU), body);
+        relayout();
         // ⚠ And focus back inside the window, every time. Swapping a page out removes whatever
         // had focus with it (the ‹ that was just pressed, or the entry), and JavaFX then hands
         // focus to something outside this window, where Escape and the phone's Back never reach
         // it. Found by MenuWindowAppTest.backGoesBackOnePage: the second Escape, back on the Menu,
         // did nothing.
         content().requestFocus();
+        if (next == Page.SETTINGS) {
+            // The microphones as they are now: one may have been plugged in since last time.
+            refillVoiceInput();
+        }
         if (next == Page.FEEDBACK) {
             // Straight to the box, so a desktop can type at once. A phone shows the caret and
             // waits for a tap before raising the keyboard: JavaFX's Android skin for a text area
@@ -724,6 +1145,20 @@ public final class MenuWindow extends ModalDialog {
     }
 
     /**
+     * A Settings row: the setting's name on the left in the Menu's type, its switch at the far
+     * right.
+     */
+    private static HBox switchRow(Label name, Button toggle) {
+        name.setFont(Font.font(Tokens.FONT_FAMILY, TouchType.menuFont()));
+        textColor(name, Tokens.TEXT_DIALOG_LABEL);
+        Region gap = new Region();
+        HBox.setHgrow(gap, Priority.ALWAYS);
+        HBox row = new HBox(Tokens.MENU_ENTRY_GAP, name, gap, toggle);
+        row.setAlignment(Pos.CENTER_LEFT);
+        return row;
+    }
+
+    /**
      * An entry that opens an address in the browser, marked {@code ↗}. The arrow is drawn in the
      * math face, the only bundled face that has it; see {@link Fonts#SYMBOL_FAMILY}.
      */
@@ -747,6 +1182,50 @@ public final class MenuWindow extends ModalDialog {
         label.setWrapText(true);
         textColor(label, color);
         return label;
+    }
+
+    /**
+     * Settings' two conformable rows: a heading and the dropdown, a heading and the ID box. Both
+     * write straight into the room and then call {@link #setOnConformChanged}'s handler.
+     *
+     * <p>The ID box shows {@value Conform#EVERY_ITEM} in gray when it is empty, which means every
+     * item, and is grayed out itself while the dropdown says Not, since it then picks nothing.
+     */
+    private Node conformGroup() {
+        Label heading = new Label(CONFORM_HEADING);
+        Label idHeading = new Label(CONFORM_ID_HEADING);
+        for (Label label : new Label[] {heading, idHeading}) {
+            label.setFont(Font.font(Tokens.FONT_FAMILY, TouchType.menuFont()));
+            label.setWrapText(true);
+            textColor(label, Tokens.TEXT_DIALOG_LABEL);
+        }
+        conformChoice.getItems().setAll(CONFORM_CHOICES);
+        // A finger's tap on a row picks it even when it slides a little; see SteadyTapCells.
+        SteadyTapCells.install(conformChoice);
+        // The microphone dropdown's look: the dialog input's colors, squared.
+        conformChoice.getStyleClass().add("voice-input");
+        conformChoice.setMaxWidth(Double.MAX_VALUE);
+        pinHeight(conformChoice, TouchType.menuEntryHeight());
+        conformChoice.setOnAction(event -> {
+            int chosen = conformChoice.getSelectionModel().getSelectedIndex();
+            if (showingConform || chosen < 0) {
+                return;
+            }
+            state.conformTolerance_in = AppState.CONFORM_TOLERANCES_IN.get(chosen);
+            conformIdField.setDisable(chosen == 0);
+            onConformChanged.run();
+        });
+        conformIdField.setMinWidth(0);
+        conformIdField.setMaxWidth(Double.MAX_VALUE);
+        conformIdField.setPromptText(Conform.EVERY_ITEM);
+        conformIdField.textProperty().addListener((property, before, text) -> {
+            if (showingConform) {
+                return;
+            }
+            state.conformIdFilter = text;
+            onConformChanged.run();
+        });
+        return new VBox(Tokens.MENU_ENTRY_GAP, heading, conformChoice, idHeading, conformIdField);
     }
 
     /**
@@ -903,6 +1382,11 @@ public final class MenuWindow extends ModalDialog {
         return metric;
     }
 
+    /** The heading above the microphone dropdown, which says when the list is still being looked up. */
+    Label voiceInputHeading() {
+        return voiceInputHeading;
+    }
+
     public HBox themeEntry() {
         return theme;
     }
@@ -915,13 +1399,40 @@ public final class MenuWindow extends ModalDialog {
         return about;
     }
 
-    /** Null off the phone. */
     public Button settingsEntry() {
         return settingsEntry;
     }
 
     public Button hideSystemBarsToggle() {
         return hideBars;
+    }
+
+    public ComboBox<String> voiceInputChoice() {
+        return voiceInput;
+    }
+
+    public ComboBox<String> conformChoice() {
+        return conformChoice;
+    }
+
+    public TextField conformIdField() {
+        return conformIdField;
+    }
+
+    public Button voiceCommandToggle() {
+        return voiceCommand;
+    }
+
+    public Button invertLookAndPanToggle() {
+        return invertLookAndPan;
+    }
+
+    public Label invertLookAndPanMessage() {
+        return invertMessage;
+    }
+
+    public Label voiceCommandMessage() {
+        return voiceMessage;
     }
 
     public Button feedbackEntry() {

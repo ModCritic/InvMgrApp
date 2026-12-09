@@ -32,6 +32,11 @@ PLACES = {
     "gradle": str(Path.home() / ".gradle" / "caches" / "modules-2" / "files-2.1"),
     "gluon": str(Path.home() / ".gluon" / "substrate"),
     "graalvm": str(Path.home() / "graalvm-svm-java17-linux-gluon-22.1.0.1-Final"),
+    # The Zig that builds Voice Command's desktop libraries, and the folder of license files those
+    # libraries' sources carry, both where tools/desktop/build-voice.sh puts them. Not "zig": the
+    # link records write {zig} literally for files in Zig's installation.
+    "zig_install": str(Path.home() / "ClaudeWorkspace" / "InvMgr-build" / "zig" / "zig-x86_64-linux-0.17.0"),
+    "voice_sources": os.environ.get("VOICE_SOURCES", str(Path.home() / "ClaudeWorkspace" / "InvMgr-build" / "voice-sources")),
     # The Linux downloads' Java and AppImage runtime, where tools/installers/build-linux.sh finds
     # them, and moved by the same two variables.
     "temurin": os.environ.get("TEMURIN_HOME", str(Path.home() / "ClaudeWorkspace" / "InvMgr-build" / "temurin" / "jdk-17.0.21+9")),

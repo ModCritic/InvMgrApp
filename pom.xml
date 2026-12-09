@@ -23,7 +23,7 @@
          Android manifest as versionName through <releaseConfiguration>, so About and the Play
          Store cannot disagree. 1.0.0 from 2026-09-24, 1.0.1 from 2026-10-27 for the first
          update, and 1.0.2 from 2026-11-04; the user's choice each time. -->
-    <version>1.0.2</version>
+    <version>1.1.0</version>
     <name>InvMgr</name>
     <description>Top-down room inventory manager with a walkable 3D view</description>
 
@@ -292,7 +292,7 @@
                     <dependency>
                         <groupId>com.gluonhq</groupId>
                         <artifactId>substrate</artifactId>
-                        <version>0.0.69-invmgr3</version>
+                        <version>0.0.69-invmgr5</version>
                     </dependency>
                 </dependencies>
 
@@ -334,10 +334,12 @@
                          versionCode: Play's own counter, which must go up by at least one
                          with every upload, whatever versionName says. Substrate writes it into
                          src/android/AndroidManifest.xml in place, the same way as versionName.
-                         1 was the first upload, 1.0.0, 2 is 1.0.1, and 3 is 1.0.2. -->
+                         1 was the first upload, 1.0.0, 2 is 1.0.1, and 3 is 1.0.2. 4 was 1.1.0's
+                         internal test, 5 added that test's touch fix, and 6 is 1.1.0 with the age
+                         signal's privacy sentence made exact. -->
                     <releaseConfiguration>
                         <versionName>${project.version}</versionName>
-                        <versionCode>3</versionCode>
+                        <versionCode>6</versionCode>
                     </releaseConfiguration>
 
                     <!-- JavaFX builds the App object reflectively, via
@@ -433,6 +435,14 @@
                              class; registered under the list-everything rule all the same. -->
                         <list>javafx.scene.control.ScrollBar</list>
                         <list>javafx.scene.control.Tooltip</list>
+                        <!-- TouchTextEditing and TextHandles read the selection's range and
+                             ask the two text skins where a finger falls. The skins have been in
+                             use on the phone unregistered since 2026-11-10 without harm, since a
+                             text box's own skin loads the class first; registered under the
+                             list-everything rule all the same, 2026-11-21. -->
+                        <list>javafx.scene.control.IndexRange</list>
+                        <list>javafx.scene.control.skin.TextAreaSkin</list>
+                        <list>javafx.scene.control.skin.TextFieldSkin</list>
                         <!-- SurfaceTexture's blank-texture check reads one pixel back, and
                              the PixelReader entry was not added with it. Caught
                              2026-09-09 by check-reflection-list.sh.
@@ -687,6 +697,23 @@
             </dependencies>
 
             <build>
+                <!-- Voice Command's speech recognizer, for the jar only: never the Android build,
+                     whose model goes into the APK's assets instead, and whose image would
+                     otherwise take in whatever of these files it recognizes as resources.
+                     tools/desktop/build-voice.sh writes the libraries; the model is the copy
+                     tools/android/fetch-voice-model.sh fetched for the phone, mapped in from there
+                     as the icons are, so there is one copy of it. A jar built without them runs,
+                     and its Settings say Voice Command is not in this copy. -->
+                <resources>
+                    <resource>
+                        <directory>src/desktop/voice</directory>
+                        <targetPath>com/modcritic/invmgr/voice</targetPath>
+                    </resource>
+                    <resource>
+                        <directory>src/android/assets/moonshine-small-streaming-en</directory>
+                        <targetPath>com/modcritic/invmgr/voice/model</targetPath>
+                    </resource>
+                </resources>
                 <plugins>
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
@@ -754,6 +781,31 @@
             <properties>
                 <gluonfx.target>android</gluonfx.target>
             </properties>
+        </profile>
+
+        <profile>
+            <!-- `mvn -Pandroid,play gluonfx:build gluonfx:package`: the Google Play build. It adds
+                 Google's Play Age Signals library, which California and Alabama require apps on
+                 Google Play to use from 2027 (PlayAgeSignal says what it does), and nothing else.
+                 The build for GitHub Releases is plain -Pandroid and carries no Google code.
+
+                 How: Substrate copies every line of META-INF/substrate/dalvik/android-dependencies.txt
+                 it finds on the classpath into the Android project's build.gradle (AndroidResolver,
+                 read in the fork's source 2026-11-22), and this profile is the only thing that puts
+                 that file there.
+
+                 ⚠ Maven never deletes a file from target/classes, so after a Play build the file
+                 stays there until `mvn clean`, and a later plain -Pandroid build would carry the
+                 library too. tools/android/build-release.sh checks each APK's code for Google's
+                 classes, required in one and refused in the other. -->
+            <id>play</id>
+            <build>
+                <resources>
+                    <resource>
+                        <directory>src/play/resources</directory>
+                    </resource>
+                </resources>
+            </build>
         </profile>
 
         <profile>

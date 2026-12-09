@@ -1,0 +1,831 @@
+From 55752263ad0072e89076110cfa62c368b8efbf92 Mon Sep 17 00:00:00 2001
+From: Asteroid <26846254+ModCritic@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 11:34:08 -0600
+Subject: [PATCH] Build with Zig's clang for Linux and for Windows without MSVC
+
+Lets ONNX Runtime build with Zig (clang, LLVM's libc++ and MinGW-w64)
+for x86_64-linux-gnu and x86_64-windows-gnu, as a minimal build. On
+Windows the DLL then needs no Microsoft C++ runtime (MSVCP140,
+VCRUNTIME140): it imports only Windows' own DLLs and the Universal C
+Runtime. A build with Microsoft's compiler takes the same code paths
+as before; for it the patch only adds four includes, moves one
+attribute, and renames the product in the DLL's version resource.
+
+Windows without MSVC:
+
+- MLAS: ONNX Runtime's CMake already picks the x64 kernels in
+  lib/x86_64/*.S for a compiler that is not MSVC. They follow the
+  System V calling convention, so MLASCALL becomes
+  __attribute__((sysv_abi)) for clang on 64-bit Windows, and the three
+  function pointer types that point at kernels without it now carry
+  MLASCALL. Clang then saves rsi, rdi and xmm6-xmm15 around each call,
+  and assigning a kernel to a pointer of the other convention is a
+  compile error. asmmacro.h writes COFF symbol definitions in place of
+  ELF ones, and .hidden is used only for ELF.
+- ETW tracing, the Windows telemetry provider and GPU device discovery
+  need the Windows SDK, so they are left out: the empty Telemetry class
+  and the CPU-only device discovery other platforms use take over, and
+  no ETW provider is registered.
+- MSVC options, warnings and link flags move from WIN32 to MSVC, the
+  Windows definitions (NOMINMAX and the rest) reach MinGW targets too,
+  and the DLL keeps the name onnxruntime.dll.
+- Small source fixes: includes MinGW needs, the i64 literal suffix, a
+  cast for GetProcAddress, std::ifstream opened from a wide string
+  through std::filesystem::path, MLAS's thread buffer allocated and
+  freed with _aligned_malloc and _aligned_free, the _xgetbv and AMX
+  intrinsics replaced by the inline assembly Linux uses, [[nodiscard]]
+  placed before the SAL annotations, and a stand-in for the two WIL
+  handle classes env.cc uses, since WIL needs MSVC.
+
+The DLL's version resource names its product "ONNX Runtime" instead of
+"Microsoft Windows Operating System": a DLL built outside Microsoft is
+not part of Windows. CompanyName stays Microsoft Corporation, who wrote
+the code.
+
+Linux:
+
+- cpuid_info.cc reads the WAITPKG bit from CPUID itself, as the
+  non-Linux branch beside it does, since Zig's compiler-rt has no
+  __cpu_features2 for __builtin_cpu_supports.
+- spin_pause.cc calls _tpause, which GCC and Clang both define; the
+  builtin under it takes two arguments in GCC and three in Clang.
+
+Four of the files this patch changes came to ONNX Runtime from
+TensorFlow under the Apache License 2.0, and this notice states that
+they were changed here: include/onnxruntime/core/common/status.h,
+onnxruntime/core/platform/windows/env.cc, env.h and env_time.cc. The
+rest are ONNX Runtime's own, under the MIT License.
+---
+ cmake/CMakeLists.txt                          |  6 ++-
+ cmake/onnxruntime.cmake                       |  8 +++-
+ cmake/onnxruntime_common.cmake                | 25 +++++++++----
+ cmake/onnxruntime_graph.cmake                 |  2 +-
+ cmake/onnxruntime_mlas.cmake                  |  2 +-
+ include/onnxruntime/core/common/status.h      |  1 +
+ onnxruntime/core/common/cpuid_info.cc         |  5 ++-
+ onnxruntime/core/common/logging/logging.cc    |  8 ++--
+ onnxruntime/core/common/spin_pause.cc         |  4 +-
+ onnxruntime/core/dll/onnxruntime.rc           |  2 +-
+ .../core/framework/execution_providers.h      |  8 ++--
+ onnxruntime/core/mlas/inc/mlas.h              |  6 +++
+ onnxruntime/core/mlas/lib/amx_common.h        |  2 +-
+ onnxruntime/core/mlas/lib/mlasi.h             |  4 +-
+ onnxruntime/core/mlas/lib/platform.cpp        |  4 +-
+ onnxruntime/core/mlas/lib/q4gemm.cpp          |  4 +-
+ onnxruntime/core/mlas/lib/q4gemm.h            |  4 +-
+ onnxruntime/core/mlas/lib/qnbitgemm.h         |  2 +-
+ .../core/mlas/lib/x86_64/SconvKernelAvx.S     |  4 +-
+ .../core/mlas/lib/x86_64/SconvKernelAvx512F.S |  2 +-
+ .../core/mlas/lib/x86_64/SconvKernelSse2.S    |  2 +-
+ onnxruntime/core/mlas/lib/x86_64/asmmacro.h   |  4 ++
+ onnxruntime/core/platform/windows/env.cc      | 37 ++++++++++++++++++-
+ onnxruntime/core/platform/windows/env.h       |  8 ++++
+ onnxruntime/core/platform/windows/env_time.cc |  2 +-
+ .../core/platform/windows/logging/etw_sink.h  |  2 +-
+ onnxruntime/core/session/inference_session.cc | 20 +++++-----
+ onnxruntime/core/session/inference_session.h  |  6 +--
+ onnxruntime/core/session/ort_apis.h           |  2 +-
+ .../core/session/provider_registration.cc     |  2 +-
+ 30 files changed, 132 insertions(+), 56 deletions(-)
+
+diff --git a/cmake/CMakeLists.txt b/cmake/CMakeLists.txt
+index 0b37ade..2d78ab3 100644
+--- a/cmake/CMakeLists.txt
++++ b/cmake/CMakeLists.txt
+@@ -516,7 +516,7 @@ list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/external)
+ include(external/onnxruntime_external_deps.cmake)
+ 
+ set(ORT_WARNING_FLAGS)
+-if (WIN32)
++if (MSVC)
+     # class needs to have dll-interface to be used by clients
+     list(APPEND ORT_WARNING_FLAGS "/wd4251")
+     # issued by thrust nonstandard extension used: nameless struct/union
+@@ -1107,6 +1107,10 @@ function(onnxruntime_set_compile_flags target_name)
+       if (CMAKE_CXX_COMPILER_ID STREQUAL "IBMClang")
+         target_compile_options(${target_name} PRIVATE "-Wno-unused-function")
+       endif()
++      if (WIN32)
++        # The same Windows definitions the MSVC branch sets, for MinGW
++        target_compile_definitions(${target_name} PRIVATE -DPLATFORM_WINDOWS -DNOGDI -DNOMINMAX -D_USE_MATH_DEFINES)
++      endif()
+     endif()
+     foreach(ORT_FLAG ${ORT_PROVIDER_FLAGS})
+       target_compile_definitions(${target_name} PRIVATE ${ORT_FLAG})
+diff --git a/cmake/onnxruntime.cmake b/cmake/onnxruntime.cmake
+index 010696a..5620907 100644
+--- a/cmake/onnxruntime.cmake
++++ b/cmake/onnxruntime.cmake
+@@ -83,6 +83,10 @@ if(onnxruntime_BUILD_SHARED_LIB)
+       "${ONNXRUNTIME_ROOT}/core/dll/delay_load_hook.cc"
+       "${ONNXRUNTIME_ROOT}/core/dll/onnxruntime.rc"
+     )
++    if(MINGW)
++      # CMake's MinGW platform file names DLLs lib<name>.dll; keep the name onnxruntime.dll
++      set_target_properties(onnxruntime PROPERTIES PREFIX "" IMPORT_PREFIX "")
++    endif()
+   elseif(onnxruntime_BUILD_APPLE_FRAMEWORK)
+     # apple framework requires the header file be part of the library
+     onnxruntime_add_shared_library(onnxruntime
+@@ -151,7 +155,7 @@ if(onnxruntime_BUILD_SHARED_LIB)
+     elseif(NOT CMAKE_SYSTEM_NAME MATCHES "AIX")
+       target_link_options(onnxruntime PRIVATE  "LINKER:--version-script=${SYMBOL_FILE}" "LINKER:--no-undefined" "LINKER:--gc-sections" "LINKER:-z,noexecstack")
+     endif()
+-  else()
++  elseif(MSVC)
+     target_link_options(onnxruntime PRIVATE  "-DEF:${SYMBOL_FILE}")
+   endif()
+ 
+@@ -315,7 +319,7 @@ install(TARGETS onnxruntime
+         FRAMEWORK DESTINATION ${CMAKE_INSTALL_BINDIR})
+ 
+ 
+-if (WIN32 AND NOT CMAKE_CXX_STANDARD_LIBRARIES MATCHES kernel32.lib)
++if (MSVC AND NOT CMAKE_CXX_STANDARD_LIBRARIES MATCHES kernel32.lib)
+   # Workaround STL bug https://github.com/microsoft/STL/issues/434#issuecomment-921321254
+   # Note that the workaround makes std::system_error crash before Windows 10
+ 
+diff --git a/cmake/onnxruntime_common.cmake b/cmake/onnxruntime_common.cmake
+index d927489..d5fab09 100644
+--- a/cmake/onnxruntime_common.cmake
++++ b/cmake/onnxruntime_common.cmake
+@@ -42,11 +42,17 @@ if(WIN32)
+          "${ONNXRUNTIME_ROOT}/core/platform/windows/hardware_core_enumerator.cc"
+          "${ONNXRUNTIME_ROOT}/core/platform/windows/hardware_core_enumerator.h"
+          "${ONNXRUNTIME_ROOT}/core/platform/windows/stacktrace.cc"
+-         "${ONNXRUNTIME_ROOT}/core/platform/windows/telemetry.cc"
+-         "${ONNXRUNTIME_ROOT}/core/platform/windows/telemetry.h"
+-         "${ONNXRUNTIME_ROOT}/core/platform/windows/logging/*.h"
+-         "${ONNXRUNTIME_ROOT}/core/platform/windows/logging/*.cc"
+     )
++    # ETW tracing and the Windows telemetry provider need the Windows SDK's TraceLoggingProvider.h.
++    # Other toolchains (MinGW) build without them and use the empty Telemetry class instead.
++    if(MSVC)
++        list(APPEND onnxruntime_common_src_patterns
++             "${ONNXRUNTIME_ROOT}/core/platform/windows/telemetry.cc"
++             "${ONNXRUNTIME_ROOT}/core/platform/windows/telemetry.h"
++             "${ONNXRUNTIME_ROOT}/core/platform/windows/logging/*.h"
++             "${ONNXRUNTIME_ROOT}/core/platform/windows/logging/*.cc"
++        )
++    endif()
+ 
+ else()
+     list(APPEND onnxruntime_common_src_patterns
+@@ -79,7 +85,8 @@ else()
+ endif()
+ 
+ # platform-specific device discovery files
+-if (WIN32)
++# The Windows one needs the Windows SDK (dxcore, WIL); MinGW builds use the default, CPU-only one.
++if (MSVC)
+     list(APPEND onnxruntime_common_src_patterns
+          "${ONNXRUNTIME_ROOT}/core/platform/windows/device_discovery.cc")
+ elseif (LINUX)
+@@ -123,14 +130,14 @@ endif()
+ source_group(TREE ${REPO_ROOT} FILES ${onnxruntime_common_src})
+ 
+ onnxruntime_add_static_library(onnxruntime_common ${onnxruntime_common_src})
+-if(WIN32)
++if(MSVC)
+   if("cxx_std_23" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+     set_property(TARGET onnxruntime_common PROPERTY CXX_STANDARD 23)
+     target_compile_options(onnxruntime_common PRIVATE "/Zc:char8_t-")
+   endif()
+ endif()
+ 
+-if(NOT WIN32 AND NOT APPLE AND NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
++if(NOT MSVC AND NOT APPLE AND NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
+     set_source_files_properties(
+       ${ONNXRUNTIME_ROOT}/core/common/spin_pause.cc
+       PROPERTIES COMPILE_FLAGS "-mwaitpkg"
+@@ -173,6 +180,10 @@ target_include_directories(onnxruntime_common
+ 
+ 
+ target_link_libraries(onnxruntime_common PUBLIC safeint_interface ${GSL_TARGET} ${ABSEIL_LIBS} date::date)
++if(WIN32 AND NOT MSVC)
++  # MSVC gets these from #pragma comment(lib) in path_lib.cc and dll_load_error.cc, which MinGW linkers ignore
++  target_link_libraries(onnxruntime_common PRIVATE api-ms-win-core-path-l1-1-0 dbghelp)
++endif()
+ 
+ add_dependencies(onnxruntime_common ${onnxruntime_EXTERNAL_DEPENDENCIES})
+ 
+diff --git a/cmake/onnxruntime_graph.cmake b/cmake/onnxruntime_graph.cmake
+index fba1a68..3fd6ec9 100644
+--- a/cmake/onnxruntime_graph.cmake
++++ b/cmake/onnxruntime_graph.cmake
+@@ -136,7 +136,7 @@ if (onnxruntime_BUILD_MS_EXPERIMENTAL_OPS)
+   target_compile_definitions(onnxruntime_graph PRIVATE BUILD_MS_EXPERIMENTAL_OPS=1)
+ endif()
+ 
+-if (WIN32)
++if (MSVC)
+   set(onnxruntime_graph_static_library_flags
+       -IGNORE:4221 # LNK4221: This object file does not define any previously undefined public symbols, so it will not be used by any link operation that consumes this library
+   )
+diff --git a/cmake/onnxruntime_mlas.cmake b/cmake/onnxruntime_mlas.cmake
+index 3530ab0..913fae1 100644
+--- a/cmake/onnxruntime_mlas.cmake
++++ b/cmake/onnxruntime_mlas.cmake
+@@ -783,7 +783,7 @@ foreach(mlas_target ${ONNXRUNTIME_MLAS_LIBS})
+     set_target_properties(${mlas_target} PROPERTIES FOLDER "ONNXRuntime")
+ endforeach()
+ 
+-if (WIN32)
++if (MSVC)
+   target_compile_options(onnxruntime_mlas PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/wd6385>" "$<$<COMPILE_LANGUAGE:CXX>:/wd4127>")
+   if (onnxruntime_ENABLE_STATIC_ANALYSIS)
+     target_compile_options(onnxruntime_mlas PRIVATE  "$<$<COMPILE_LANGUAGE:CXX>:/analyze:stacksize 131072>")
+diff --git a/include/onnxruntime/core/common/status.h b/include/onnxruntime/core/common/status.h
+index 8cf6420..c9ef767 100644
+--- a/include/onnxruntime/core/common/status.h
++++ b/include/onnxruntime/core/common/status.h
+@@ -17,6 +17,7 @@ limitations under the License.
+ #include <ostream>
+ #include <string>
+ #ifdef _WIN32
++#include <windef.h>
+ #include <winerror.h>
+ #endif
+ namespace onnxruntime {
+diff --git a/onnxruntime/core/common/cpuid_info.cc b/onnxruntime/core/common/cpuid_info.cc
+index 6c66047..c7462dc 100644
+--- a/onnxruntime/core/common/cpuid_info.cc
++++ b/onnxruntime/core/common/cpuid_info.cc
+@@ -160,7 +160,10 @@ void CPUIDInfo::X86Init() {
+         if (check_intel.is_intel) {
+ #ifdef __linux__
+ #if !defined(__ANDROID__)
+-          has_tpause_ = __builtin_cpu_supports("waitpkg") != 0;
++          // CPUID leaf 7 ECX bit 5 is WAITPKG, the same bit the branch below reads. Reading it
++          // directly needs no __cpu_features2 from libgcc or LLVM's compiler-rt, which
++          // __builtin_cpu_supports does and Zig's own compiler-rt does not provide.
++          has_tpause_ = (data[2] & (1 << 5)) != 0;
+ #endif
+ #else
+           has_tpause_ = (data[2] & (1 << 5)) != 0;
+diff --git a/onnxruntime/core/common/logging/logging.cc b/onnxruntime/core/common/logging/logging.cc
+index a79e730..98ba8b2 100644
+--- a/onnxruntime/core/common/logging/logging.cc
++++ b/onnxruntime/core/common/logging/logging.cc
+@@ -252,7 +252,7 @@ unsigned int GetProcessId() {
+ 
+ std::unique_ptr<ISink> EnhanceSinkWithEtw(std::unique_ptr<ISink> existing_sink, logging::Severity original_severity,
+                                           logging::Severity etw_severity) {
+-#ifdef _WIN32
++#ifdef ETW_TRACE_LOGGING_SUPPORTED
+   auto& manager = EtwRegistrationManager::Instance();
+   if (manager.IsEnabled()) {
+     auto compositeSink = std::make_unique<CompositeSink>();
+@@ -267,17 +267,17 @@ std::unique_ptr<ISink> EnhanceSinkWithEtw(std::unique_ptr<ISink> existing_sink,
+   (void)original_severity;
+   (void)etw_severity;
+   return existing_sink;
+-#endif  // _WIN32
++#endif  // ETW_TRACE_LOGGING_SUPPORTED
+ }
+ 
+ Severity OverrideLevelWithEtw(Severity original_severity) {
+-#ifdef _WIN32
++#ifdef ETW_TRACE_LOGGING_SUPPORTED
+   auto& manager = logging::EtwRegistrationManager::Instance();
+   if (manager.IsEnabled() &&
+       (manager.Keyword() & static_cast<ULONGLONG>(onnxruntime::logging::ORTTraceLoggingKeyword::Logs)) != 0) {
+     return manager.MapLevelToSeverity();
+   }
+-#endif  // _WIN32
++#endif  // ETW_TRACE_LOGGING_SUPPORTED
+   return original_severity;
+ }
+ 
+diff --git a/onnxruntime/core/common/spin_pause.cc b/onnxruntime/core/common/spin_pause.cc
+index 329f3f1..a8ddbac 100644
+--- a/onnxruntime/core/common/spin_pause.cc
++++ b/onnxruntime/core/common/spin_pause.cc
+@@ -35,7 +35,9 @@ void SpinPause() {
+ #if defined(_WIN32)
+     _tpause(0x0, __rdtsc() + tpause_spin_delay_cycles);
+ #elif defined(__linux__)
+-    __builtin_ia32_tpause(0x0, __rdtsc() + tpause_spin_delay_cycles);
++    // _tpause is the spelling both GCC and Clang define; the builtin under it takes two arguments
++    // in GCC and three in Clang.
++    _tpause(0x0, __rdtsc() + tpause_spin_delay_cycles);
+ #else
+     _mm_pause();
+ #endif
+diff --git a/onnxruntime/core/dll/onnxruntime.rc b/onnxruntime/core/dll/onnxruntime.rc
+index 2e7eb78..abfe3cf 100644
+--- a/onnxruntime/core/dll/onnxruntime.rc
++++ b/onnxruntime/core/dll/onnxruntime.rc
+@@ -34,7 +34,7 @@ BEGIN
+             VALUE "InternalName",     "ONNX Runtime"
+             VALUE "LegalCopyright",   "\251 Microsoft Corporation. All rights reserved."
+             VALUE "OriginalFilename", FILE_NAME
+-            VALUE "ProductName",      "Microsoft\256 Windows\256 Operating System"
++            VALUE "ProductName",      "ONNX Runtime"
+             VALUE "ProductVersion",   VER_STRING
+         END
+     END
+diff --git a/onnxruntime/core/framework/execution_providers.h b/onnxruntime/core/framework/execution_providers.h
+index ad861af..fe6a81d 100644
+--- a/onnxruntime/core/framework/execution_providers.h
++++ b/onnxruntime/core/framework/execution_providers.h
+@@ -11,7 +11,7 @@
+ #include "core/framework/execution_provider.h"
+ #include "core/graph/graph_viewer.h"
+ #include "core/common/logging/logging.h"
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ #include <Windows.h>
+ #include <winmeta.h>
+ #include <evntrace.h>
+@@ -27,7 +27,7 @@ Class for managing lookup of the execution providers in a session.
+ class ExecutionProviders {
+  public:
+   ExecutionProviders() {
+-#ifdef _WIN32
++#ifdef _MSC_VER
+     // Register callback for ETW capture state (rundown)
+     etw_callback_ = onnxruntime::WindowsTelemetry::EtwInternalCallback(
+         [this](
+@@ -64,7 +64,7 @@ class ExecutionProviders {
+   }
+ 
+   ~ExecutionProviders() {
+-#ifdef _WIN32
++#ifdef _MSC_VER
+     WindowsTelemetry ::UnregisterInternalCallback(etw_callback_);
+ #endif
+   }
+@@ -164,7 +164,7 @@ class ExecutionProviders {
+   // or whether it was explicitly added by the caller.
+   bool cpu_execution_provider_was_implicitly_added_ = false;
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+   WindowsTelemetry::EtwInternalCallback etw_callback_;
+ #endif
+ };
+diff --git a/onnxruntime/core/mlas/inc/mlas.h b/onnxruntime/core/mlas/inc/mlas.h
+index 22bddf5..793d87f 100644
+--- a/onnxruntime/core/mlas/inc/mlas.h
++++ b/onnxruntime/core/mlas/inc/mlas.h
+@@ -28,6 +28,12 @@ Abstract:
+ 
+ #if (_MSC_VER >= 800) || defined(_STDCALL_SUPPORTED)
+ #define MLASCALL __stdcall
++#elif defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
++// MinGW-style x64 builds (clang, no MSVC) assemble the System V kernels in
++// lib/x86_64, so every MLAS routine and kernel type uses the System V calling
++// convention. Clang saves rsi, rdi and xmm6-xmm15 around each call from
++// Windows-convention code, which the System V callee may overwrite.
++#define MLASCALL __attribute__((sysv_abi))
+ #else
+ #define MLASCALL
+ #endif
+diff --git a/onnxruntime/core/mlas/lib/amx_common.h b/onnxruntime/core/mlas/lib/amx_common.h
+index caf94af..a8a7e69 100644
+--- a/onnxruntime/core/mlas/lib/amx_common.h
++++ b/onnxruntime/core/mlas/lib/amx_common.h
+@@ -18,7 +18,7 @@ Abstract:
+ 
+ #include "mlasi.h"
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ #define tile_dpbssd(dst, src1, src2) _tile_dpbssd(dst, src1, src2)
+ 
+ #define tile_dpbsud(dst, src1, src2) _tile_dpbsud(dst, src1, src2)
+diff --git a/onnxruntime/core/mlas/lib/mlasi.h b/onnxruntime/core/mlas/lib/mlasi.h
+index 2bbcfd5..48af719 100644
+--- a/onnxruntime/core/mlas/lib/mlasi.h
++++ b/onnxruntime/core/mlas/lib/mlasi.h
+@@ -2751,7 +2751,7 @@ MlasReadTimeStampCounter(void)
+ 
+ constexpr size_t ThreadedBufAlignment = 64;
+ extern thread_local size_t ThreadedBufSize;
+-#ifdef _MSC_VER
++#ifdef _WIN32
+ extern thread_local std::unique_ptr<uint8_t, decltype(&_aligned_free)> ThreadedBufHolder;
+ #else
+ extern thread_local std::unique_ptr<uint8_t, decltype(&free)> ThreadedBufHolder;
+@@ -2771,7 +2771,7 @@ void
+ MlasThreadedBufAlloc(size_t size)
+ {
+     if (size > ThreadedBufSize) {
+-#ifdef _MSC_VER
++#ifdef _WIN32
+         ThreadedBufHolder.reset(
+             reinterpret_cast<uint8_t*>(_aligned_malloc(size, ThreadedBufAlignment)));
+ #elif (__STDC_VERSION__ >= 201112L) && !defined(__APPLE__)
+diff --git a/onnxruntime/core/mlas/lib/platform.cpp b/onnxruntime/core/mlas/lib/platform.cpp
+index c4b8d5e..b8e5f45 100644
+--- a/onnxruntime/core/mlas/lib/platform.cpp
++++ b/onnxruntime/core/mlas/lib/platform.cpp
+@@ -154,7 +154,7 @@ MlasReadExtendedControlRegister(
+     unsigned int ext_ctrl_reg
+ )
+ {
+-#if defined(_WIN32)
++#if defined(_MSC_VER)
+     return _xgetbv(ext_ctrl_reg);
+ #else
+     uint32_t eax, edx;
+@@ -763,7 +763,7 @@ MlasPlatformU8S8Overflow(
+ 
+ #endif
+ thread_local size_t ThreadedBufSize = 0;
+-#ifdef _MSC_VER
++#ifdef _WIN32
+ thread_local std::unique_ptr<uint8_t, decltype(&_aligned_free)> ThreadedBufHolder(nullptr, &_aligned_free);
+ #else
+ thread_local std::unique_ptr<uint8_t, decltype(&free)> ThreadedBufHolder(nullptr, &free);
+diff --git a/onnxruntime/core/mlas/lib/q4gemm.cpp b/onnxruntime/core/mlas/lib/q4gemm.cpp
+index a734f53..6baa475 100644
+--- a/onnxruntime/core/mlas/lib/q4gemm.cpp
++++ b/onnxruntime/core/mlas/lib/q4gemm.cpp
+@@ -71,8 +71,8 @@ MlasQ4GemmBatchDriver(
+ {
+     //const MLAS_Q4GEMM_DISPATCH* dispatch = MlasQ4GemmGetDispatch();
+     //MLAS_Q4GEMM_OPERATION* operation = dispatch->Operation;
+-    void (*operation)(const size_t, const ParamBlockType*, const size_t, const size_t, const size_t,
+-                      const size_t) = nullptr;
++    void (MLASCALL *operation)(const size_t, const ParamBlockType*, const size_t, const size_t, const size_t,
++                               const size_t) = nullptr;
+ 
+     if constexpr (std::is_same_v<ParamBlockType, MLAS_Q4_GEMM_DATA_PARAMS>)
+     {
+diff --git a/onnxruntime/core/mlas/lib/q4gemm.h b/onnxruntime/core/mlas/lib/q4gemm.h
+index d16798e..b0839fe 100644
+--- a/onnxruntime/core/mlas/lib/q4gemm.h
++++ b/onnxruntime/core/mlas/lib/q4gemm.h
+@@ -152,7 +152,7 @@ MlasQ4GemmOperation(
+ 
+ typedef
+ void
+-(MLAS_Q4GEMM_OPERATION)(
++(MLASCALL MLAS_Q4GEMM_OPERATION)(
+     const size_t K,
+     const MLAS_Q4_GEMM_DATA_PARAMS* DataParams,
+     const size_t RangeStartM,
+@@ -273,7 +273,7 @@ MlasQ8Q4GemmOperation(
+ 
+ typedef
+ void
+-(MLAS_Q8Q4GEMM_OPERATION)(
++(MLASCALL MLAS_Q8Q4GEMM_OPERATION)(
+     const size_t K,
+     const MLAS_Q8Q4_GEMM_DATA_PARAMS* DataParams,
+     const size_t RangeStartM,
+diff --git a/onnxruntime/core/mlas/lib/qnbitgemm.h b/onnxruntime/core/mlas/lib/qnbitgemm.h
+index 7ec80c6..3072683 100644
+--- a/onnxruntime/core/mlas/lib/qnbitgemm.h
++++ b/onnxruntime/core/mlas/lib/qnbitgemm.h
+@@ -523,7 +523,7 @@ struct MLAS_QNBIT_GEMM_DISPATCH {
+ 
+     QuantizeARow_CompInt8_Fn* QuantizeARow_CompInt8 = nullptr;
+ 
+-    typedef void(QuantizeARowComputeBlkSum_CompInt8_Fn)(
++    typedef void(MLASCALL QuantizeARowComputeBlkSum_CompInt8_Fn)(
+         size_t BlkLen,
+         const float* A,
+         size_t CountK,
+diff --git a/onnxruntime/core/mlas/lib/x86_64/SconvKernelAvx.S b/onnxruntime/core/mlas/lib/x86_64/SconvKernelAvx.S
+index 2163708..f51f457 100644
+--- a/onnxruntime/core/mlas/lib/x86_64/SconvKernelAvx.S
++++ b/onnxruntime/core/mlas/lib/x86_64/SconvKernelAvx.S
+@@ -257,13 +257,13 @@ Arguments:
+         .macro PostProcessBlock FilterCount, OutputCount
+ 
+         .globl  MlasConvPostProcessFloatAvxFilter\FilterCount\()Output\OutputCount\()
+-#if !defined(__APPLE__)
++#if defined(__ELF__)
+         .hidden MlasConvPostProcessFloatAvxFilter\FilterCount\()Output\OutputCount\()
+ #endif
+ MlasConvPostProcessFloatAvxFilter\FilterCount\()Output\OutputCount\():
+ 
+         .globl  MlasConvPostProcessFloatFma3Filter\FilterCount\()Output\OutputCount\()
+-#if !defined(__APPLE__)
++#if defined(__ELF__)
+         .hidden MlasConvPostProcessFloatFma3Filter\FilterCount\()Output\OutputCount\()
+ #endif
+ MlasConvPostProcessFloatFma3Filter\FilterCount\()Output\OutputCount\():
+diff --git a/onnxruntime/core/mlas/lib/x86_64/SconvKernelAvx512F.S b/onnxruntime/core/mlas/lib/x86_64/SconvKernelAvx512F.S
+index 55d2aa6..7da95af 100644
+--- a/onnxruntime/core/mlas/lib/x86_64/SconvKernelAvx512F.S
++++ b/onnxruntime/core/mlas/lib/x86_64/SconvKernelAvx512F.S
+@@ -361,7 +361,7 @@ Arguments:
+         .macro PostProcessBlock FilterCount, OutputCount
+ 
+         .globl  MlasConvPostProcessFloatAvx512FFilter\FilterCount\()Output\OutputCount\()
+-#if !defined(__APPLE__)
++#if defined(__ELF__)
+         .hidden MlasConvPostProcessFloatAvx512FFilter\FilterCount\()Output\OutputCount\()
+ #endif
+ MlasConvPostProcessFloatAvx512FFilter\FilterCount\()Output\OutputCount\():
+diff --git a/onnxruntime/core/mlas/lib/x86_64/SconvKernelSse2.S b/onnxruntime/core/mlas/lib/x86_64/SconvKernelSse2.S
+index 4dbbf69..5cb6e03 100644
+--- a/onnxruntime/core/mlas/lib/x86_64/SconvKernelSse2.S
++++ b/onnxruntime/core/mlas/lib/x86_64/SconvKernelSse2.S
+@@ -249,7 +249,7 @@ Arguments:
+         .macro PostProcessBlock FilterCount, OutputCount
+ 
+         .globl  MlasConvPostProcessFloatSseFilter\FilterCount\()Output\OutputCount\()
+-#if !defined(__APPLE__)
++#if defined(__ELF__)
+         .hidden MlasConvPostProcessFloatSseFilter\FilterCount\()Output\OutputCount\()
+ #endif
+ MlasConvPostProcessFloatSseFilter\FilterCount\()Output\OutputCount\():
+diff --git a/onnxruntime/core/mlas/lib/x86_64/asmmacro.h b/onnxruntime/core/mlas/lib/x86_64/asmmacro.h
+index 7d7b307..dd72342 100644
+--- a/onnxruntime/core/mlas/lib/x86_64/asmmacro.h
++++ b/onnxruntime/core/mlas/lib/x86_64/asmmacro.h
+@@ -38,6 +38,10 @@ Arguments:
+ #if defined(__APPLE__)
+         .globl  _\FunctionName\()
+ _\FunctionName\():
++#elif defined(_WIN32)
++        .globl  \FunctionName\()
++        .def    \FunctionName\(); .scl 2; .type 32; .endef
++\FunctionName\():
+ #else
+         .globl  \FunctionName\()
+         .type   \FunctionName\(),@function
+diff --git a/onnxruntime/core/platform/windows/env.cc b/onnxruntime/core/platform/windows/env.cc
+index aa237fc..3f1eaf2 100644
+--- a/onnxruntime/core/platform/windows/env.cc
++++ b/onnxruntime/core/platform/windows/env.cc
+@@ -24,7 +24,10 @@ limitations under the License.
+ #include <climits>
+ #include <process.h>
+ #include <fcntl.h>
++#include <intrin.h>
+ #include <io.h>
++#include <share.h>
++#include <sys/stat.h>
+ 
+ #include <gsl/gsl>
+ #include "core/common/logging/logging.h"
+@@ -37,7 +40,37 @@ limitations under the License.
+ #include "core/platform/windows/hardware_core_enumerator.h"
+ #endif
+ #include <unsupported/Eigen/CXX11/ThreadPool>
++#ifdef _MSC_VER
+ #include <wil/Resource.h>
++#else
++// WIL needs MSVC or clang-cl. Other toolchains (MinGW) get the two handle owners and the one
++// macro this file uses, with the same meaning.
++namespace wil {
++template <intptr_t InvalidValue>
++class unique_any_handle {
++ public:
++  unique_any_handle() = default;
++  explicit unique_any_handle(HANDLE h) noexcept : h_(h) {}
++  unique_any_handle(const unique_any_handle&) = delete;
++  unique_any_handle& operator=(const unique_any_handle&) = delete;
++  ~unique_any_handle() { reset(); }
++  HANDLE get() const noexcept { return h_; }
++  void reset(HANDLE h = reinterpret_cast<HANDLE>(InvalidValue)) noexcept {
++    if (h_ != reinterpret_cast<HANDLE>(InvalidValue)) CloseHandle(h_);
++    h_ = h;
++  }
++
++ private:
++  HANDLE h_ = reinterpret_cast<HANDLE>(InvalidValue);
++};
++using unique_handle = unique_any_handle<0>;          // empty value is nullptr
++using unique_hfile = unique_any_handle<-1>;          // empty value is INVALID_HANDLE_VALUE
++}  // namespace wil
++#define FAIL_FAST_LAST_ERROR_IF(condition) \
++  do {                                     \
++    if (condition) std::abort();           \
++  } while (0)
++#endif
+ 
+ #include "core/platform/path_lib.h"  // for LoopDir()
+ #include "core/platform/windows/dll_load_error.h"
+@@ -767,7 +800,7 @@ void* SearchModulesForSymbol(const char* name) {
+     DWORD cb_needed = 0;
+     if (MyEnumProcessModules(current_proc, modules_ptr, size, &cb_needed) != 0 && size == cb_needed) {
+       for (size_t i = 0; i < num_handles; i++) {
+-        symbol = GetProcAddress(modules[i], name);
++        symbol = reinterpret_cast<void*>(GetProcAddress(modules[i], name));
+         if (symbol != nullptr) {
+           break;
+         }
+@@ -786,7 +819,7 @@ Status WindowsEnv::GetSymbolFromLibrary(void* handle, const std::string& symbol_
+   if (handle == nullptr) {
+     *symbol = dlfcn_win32::SearchModulesForSymbol(symbol_name.c_str());
+   } else {
+-    *symbol = ::GetProcAddress(reinterpret_cast<HMODULE>(handle), symbol_name.c_str());
++    *symbol = reinterpret_cast<void*>(::GetProcAddress(reinterpret_cast<HMODULE>(handle), symbol_name.c_str()));
+   }
+ 
+   if (!*symbol) {
+diff --git a/onnxruntime/core/platform/windows/env.h b/onnxruntime/core/platform/windows/env.h
+index 05b92bb..1fc2766 100644
+--- a/onnxruntime/core/platform/windows/env.h
++++ b/onnxruntime/core/platform/windows/env.h
+@@ -15,7 +15,11 @@ limitations under the License.
+ // Portions Copyright (c) Microsoft Corporation
+ 
+ #include "core/platform/env.h"
++#ifdef _MSC_VER
+ #include "core/platform/windows/telemetry.h"
++#else
++#include "core/platform/telemetry.h"
++#endif
+ #include "core/common/inlined_containers.h"
+ #include <Windows.h>
+ 
+@@ -138,7 +142,11 @@ class WindowsEnv : public Env {
+  private:
+   void InitializeCpuInfo();
+   typedef VOID(WINAPI* FnGetSystemTimePreciseAsFileTime)(LPFILETIME);
++#ifdef _MSC_VER
+   WindowsTelemetry telemetry_provider_;
++#else
++  Telemetry telemetry_provider_;
++#endif
+ };
+ 
+ }  // namespace onnxruntime
+diff --git a/onnxruntime/core/platform/windows/env_time.cc b/onnxruntime/core/platform/windows/env_time.cc
+index 3644f91..433da6f 100644
+--- a/onnxruntime/core/platform/windows/env_time.cc
++++ b/onnxruntime/core/platform/windows/env_time.cc
+@@ -36,7 +36,7 @@ class WindowsEnvTime : public EnvTime {
+       // versions of Windows, so we need to check for its existence here.
+       // All std::chrono clocks on Windows proved to return
+       // values that may repeat, which is not good enough for some uses.
+-      constexpr int64_t kUnixEpochStartTicks = 116444736000000000i64;
++      constexpr int64_t kUnixEpochStartTicks = 116444736000000000LL;
+       constexpr int64_t kFtToMicroSec = 10;
+ 
+       // This interface needs to return system time and not
+diff --git a/onnxruntime/core/platform/windows/logging/etw_sink.h b/onnxruntime/core/platform/windows/logging/etw_sink.h
+index 62b7628..6ac2555 100644
+--- a/onnxruntime/core/platform/windows/logging/etw_sink.h
++++ b/onnxruntime/core/platform/windows/logging/etw_sink.h
+@@ -9,7 +9,7 @@
+ 
+ // check for Windows 10 SDK or later
+ // https://stackoverflow.com/questions/2665755/how-can-i-determine-the-version-of-the-windows-sdk-installed-on-my-computer
+-#if VER_PRODUCTBUILD > 9600
++#if defined(_MSC_VER) && VER_PRODUCTBUILD > 9600
+ // ETW trace logging uses Windows 10 SDK's TraceLoggingProvider.h
+ #define ETW_TRACE_LOGGING_SUPPORTED 1
+ #endif
+diff --git a/onnxruntime/core/session/inference_session.cc b/onnxruntime/core/session/inference_session.cc
+index e3291cd..2d56326 100644
+--- a/onnxruntime/core/session/inference_session.cc
++++ b/onnxruntime/core/session/inference_session.cc
+@@ -52,7 +52,7 @@
+ #include "core/optimizer/transpose_optimization/ort_optimizer_utils.h"
+ #include "core/platform/Barrier.h"
+ #include "core/platform/threadpool.h"
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ #include "core/platform/tracing.h"
+ #include <Windows.h>
+ #include "core/platform/windows/telemetry.h"
+@@ -252,7 +252,7 @@ Status GetMinimalBuildOptimizationHandling(
+ 
+ std::atomic<uint32_t> InferenceSession::global_session_id_{1};
+ std::map<uint32_t, InferenceSession*> InferenceSession::active_sessions_;
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ std::mutex InferenceSession::active_sessions_mutex_;  // Protects access to active_sessions_
+ onnxruntime::WindowsTelemetry::EtwInternalCallback InferenceSession::callback_ML_ORT_provider_;
+ #endif
+@@ -519,7 +519,7 @@ void InferenceSession::ConstructorCommon(const SessionOptions& session_options,
+ 
+   telemetry_ = {};
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+   std::lock_guard<std::mutex> lock(active_sessions_mutex_);
+   active_sessions_[session_id_] = this;
+ 
+@@ -750,7 +750,7 @@ InferenceSession::~InferenceSession() {
+   }
+ 
+   // Unregister the session and ETW callbacks
+-#ifdef _WIN32
++#ifdef _MSC_VER
+   std::lock_guard<std::mutex> lock(active_sessions_mutex_);
+   if (callback_ML_ORT_provider_ != nullptr) {
+     WindowsTelemetry::UnregisterInternalCallback(callback_ML_ORT_provider_);
+@@ -1552,7 +1552,7 @@ static Status LoadOrtModelBytes(const PathString& model_uri,
+ 
+   bytes_data_holder.resize(num_bytes);
+ 
+-  std::ifstream bytes_stream(model_uri, std::ifstream::in | std::ifstream::binary);
++  std::ifstream bytes_stream(std::filesystem::path(model_uri), std::ifstream::in | std::ifstream::binary);
+   bytes_stream.read(reinterpret_cast<char*>(bytes_data_holder.data()), num_bytes);
+ 
+   if (!bytes_stream) {
+@@ -1785,7 +1785,7 @@ static bool ModelHasFP16Inputs(const Graph& graph) {
+ }
+ #endif
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ [[maybe_unused]] static std::size_t GetStringHash(const std::string& string, std::size_t prev_hash) {
+   std::size_t hash = 0;
+   std::hash<std::string> hasher;
+@@ -1808,7 +1808,7 @@ static bool ModelHasFP16Inputs(const Graph& graph) {
+ }
+ #endif
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ [[maybe_unused]] static std::string ComputeModelGraphHash(const Graph& graph) {
+   // Skip hashing if the graph contains an EPContext node.
+   const auto& nodes = graph.Nodes();
+@@ -1860,7 +1860,7 @@ static bool ModelHasFP16Inputs(const Graph& graph) {
+ }
+ #endif
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ [[maybe_unused]] static std::string ComputeModelWeightHash(const InitializedTensorSet& initializers) {
+   std::size_t final_hash = 0;
+   const std::size_t node_hash_count = TelemetrySampleCount;
+@@ -2119,7 +2119,7 @@ common::Status InferenceSession::Initialize() {
+       model_weight_type = ModelWeightDataType(graph);
+       SetWeightDataType(model_weight_type);
+ #endif
+-#ifdef _WIN32
++#ifdef _MSC_VER
+       // Check if model metadata contains a "model_hash" field
+       const auto& metadata = model_->MetaData();
+       auto model_hash_it = metadata.find("model_hash");
+@@ -3892,7 +3892,7 @@ IOBinding* SessionIOBinding::Get() {
+   return binding_.get();
+ }
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ void InferenceSession::LogAllSessions() {
+   const Env& env = Env::Default();
+ 
+diff --git a/onnxruntime/core/session/inference_session.h b/onnxruntime/core/session/inference_session.h
+index 8bea15c..3386c30 100644
+--- a/onnxruntime/core/session/inference_session.h
++++ b/onnxruntime/core/session/inference_session.h
+@@ -38,7 +38,7 @@
+ #include "core/platform/tracing.h"
+ #include <TraceLoggingActivity.h>
+ #endif
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ #include "core/platform/windows/logging/etw_sink.h"
+ #include "core/platform/windows/telemetry.h"
+ #endif
+@@ -135,7 +135,7 @@ class InferenceSession {
+ 
+   using InputOutputDefMetaMap = InlinedHashMap<std::string_view, InputOutputDefMetaData>;
+   static std::map<uint32_t, InferenceSession*> active_sessions_;
+-#ifdef _WIN32
++#ifdef _MSC_VER
+   static std::mutex active_sessions_mutex_;  // Protects access to active_sessions_
+   static onnxruntime::WindowsTelemetry::EtwInternalCallback callback_ML_ORT_provider_;
+   onnxruntime::logging::EtwRegistrationManager::EtwInternalCallback callback_ETWSink_provider_;
+@@ -822,7 +822,7 @@ class InferenceSession {
+    */
+   void ShrinkMemoryArenas(gsl::span<const AllocatorPtr> arenas_to_shrink);
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+   static void LogAllSessions();
+ #endif
+ 
+diff --git a/onnxruntime/core/session/ort_apis.h b/onnxruntime/core/session/ort_apis.h
+index 78616c7..eb08b49 100644
+--- a/onnxruntime/core/session/ort_apis.h
++++ b/onnxruntime/core/session/ort_apis.h
+@@ -25,7 +25,7 @@ ORT_API(void, ReleaseNode, _Frees_ptr_opt_ OrtNode*);
+ ORT_API(void, ReleaseGraph, _Frees_ptr_opt_ OrtGraph*);
+ ORT_API(void, ReleaseModel, _Frees_ptr_opt_ OrtModel*);
+ 
+-_Check_return_ _Ret_notnull_ [[nodiscard]] OrtStatus* ORT_API_CALL CreateStatus(OrtErrorCode code, _In_z_ const char* msg)
++[[nodiscard]] _Check_return_ _Ret_notnull_ OrtStatus* ORT_API_CALL CreateStatus(OrtErrorCode code, _In_z_ const char* msg)
+     NO_EXCEPTION;
+ 
+ OrtErrorCode ORT_API_CALL GetErrorCode(_In_ const OrtStatus* status) NO_EXCEPTION ORT_ALL_ARGS_NONNULL;
+diff --git a/onnxruntime/core/session/provider_registration.cc b/onnxruntime/core/session/provider_registration.cc
+index 48d52ae..a36cc90 100644
+--- a/onnxruntime/core/session/provider_registration.cc
++++ b/onnxruntime/core/session/provider_registration.cc
+@@ -17,7 +17,7 @@
+ #include "core/session/ort_apis.h"
+ #include "core/providers/openvino/openvino_provider_factory_creator.h"
+ 
+-#ifdef _WIN32
++#ifdef _MSC_VER
+ #include <winmeta.h>
+ #include "core/platform/tracing.h"
+ #endif
+-- 
+2.56.0
+

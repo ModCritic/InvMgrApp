@@ -446,3 +446,149 @@ Java_com_modcritic_invmgr_ui_AndroidBridge_nativeShowKeyboard(JNIEnv *image, jcl
         (*dalvik)->ExceptionClear(dalvik);
     }
 }
+
+/*
+ * Voice Command. The Activity records and runs the speech recognizer itself (invmgr_speech.c);
+ * these only start and stop it and fetch where it has got to, like the file picker above.
+ */
+
+/* Calls one of the Activity's static methods that takes nothing and returns nothing. */
+static void activity_void(const char *name)
+{
+    JNIEnv *dalvik = invmgr_attach_current_thread();
+    if (dalvik == NULL) {
+        return;
+    }
+    jmethodID method = activity_static_method(dalvik, name, "()V");
+    if (method == NULL) {
+        return;
+    }
+    (*dalvik)->CallStaticVoidMethod(dalvik, invmgr_activity_class, method);
+    if ((*dalvik)->ExceptionCheck(dalvik)) {
+        (*dalvik)->ExceptionDescribe(dalvik);
+        (*dalvik)->ExceptionClear(dalvik);
+    }
+}
+
+/* Calls one of the Activity's static methods that takes nothing and returns an int, or 0. */
+static jint activity_int(const char *name)
+{
+    JNIEnv *dalvik = invmgr_attach_current_thread();
+    if (dalvik == NULL) {
+        return 0;
+    }
+    jmethodID method = activity_static_method(dalvik, name, "()I");
+    if (method == NULL) {
+        return 0;
+    }
+    jint value = (*dalvik)->CallStaticIntMethod(dalvik, invmgr_activity_class, method);
+    if ((*dalvik)->ExceptionCheck(dalvik)) {
+        (*dalvik)->ExceptionDescribe(dalvik);
+        (*dalvik)->ExceptionClear(dalvik);
+        return 0;
+    }
+    return value;
+}
+
+/* A finger moved the caret in a text box: the keyboard's word in progress is over. */
+JNIEXPORT void JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeCaretMovedByTouch(JNIEnv *image, jclass cls)
+{
+    (void) image; (void) cls;
+    activity_void("caretMovedByTouch");
+}
+
+JNIEXPORT jint JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeMicrophoneState(JNIEnv *image, jclass cls)
+{
+    (void) image; (void) cls;
+    return activity_int("microphoneState");
+}
+
+/* Whether the speech recognizer's library opens on this phone: 1 if so, 0 if not or on failure. */
+JNIEXPORT jint JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeRecognizerLoads(JNIEnv *image, jclass cls)
+{
+    (void) image; (void) cls;
+    return activity_int("recognizerLoads");
+}
+
+JNIEXPORT void JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeRequestMicrophone(JNIEnv *image, jclass cls)
+{
+    (void) image; (void) cls;
+    activity_void("requestMicrophone");
+}
+
+JNIEXPORT void JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeStartListening(JNIEnv *image, jclass cls)
+{
+    (void) image; (void) cls;
+    activity_void("startListening");
+}
+
+JNIEXPORT void JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeStopListening(JNIEnv *image, jclass cls)
+{
+    (void) image; (void) cls;
+    activity_void("stopListening");
+}
+
+JNIEXPORT jint JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeListeningState(JNIEnv *image, jclass cls)
+{
+    (void) image; (void) cls;
+    return activity_int("speechState");
+}
+
+/* The words so far. Unlike the file picker's text, reading them leaves them in place. */
+JNIEXPORT jstring JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeHeardText(JNIEnv *image, jclass cls)
+{
+    (void) cls;
+    return take_activity_string(image, "speechText");
+}
+
+JNIEXPORT jint JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeMillisSinceVoice(JNIEnv *image, jclass cls)
+{
+    (void) image; (void) cls;
+    return activity_int("millisSinceVoice");
+}
+
+/* The Activity's recent sound levels, copied across into an array the app's VM owns. */
+JNIEXPORT jintArray JNICALL
+Java_com_modcritic_invmgr_ui_AndroidBridge_nativeAudioLevels(JNIEnv *image, jclass cls)
+{
+    (void) cls;
+    JNIEnv *dalvik = invmgr_attach_current_thread();
+    if (dalvik == NULL) {
+        return NULL;
+    }
+    jmethodID method = activity_static_method(dalvik, "audioLevels", "()[I");
+    if (method == NULL) {
+        return NULL;
+    }
+    jobject reported = (*dalvik)->CallStaticObjectMethod(dalvik, invmgr_activity_class, method);
+    if ((*dalvik)->ExceptionCheck(dalvik)) {
+        (*dalvik)->ExceptionDescribe(dalvik);
+        (*dalvik)->ExceptionClear(dalvik);
+        return NULL;
+    }
+    if (reported == NULL) {
+        return NULL;
+    }
+    jsize length = (*dalvik)->GetArrayLength(dalvik, (jarray) reported);
+    jint values[64];
+    if (length > 64) {
+        length = 64;
+    }
+    (*dalvik)->GetIntArrayRegion(dalvik, (jintArray) reported, 0, length, values);
+    (*dalvik)->DeleteLocalRef(dalvik, reported);
+    jintArray answer = (*image)->NewIntArray(image, length);
+    if (answer != NULL) {
+        (*image)->SetIntArrayRegion(image, answer, 0, length, values);
+    }
+    return answer;
+}
+

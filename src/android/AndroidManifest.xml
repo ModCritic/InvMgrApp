@@ -11,8 +11,12 @@
   permission the phone shows the user and the Play Store lists.
 
   Substrate copies this file verbatim when it exists, so what is written here is
-  exactly what ships. THIS APP REQUESTS NO PERMISSIONS AT ALL. That empty space
-  below <manifest> is the point of the file rather than an omission.
+  exactly what ships. THE APP REQUESTS ONE PERMISSION, THE MICROPHONE, and nothing else:
+  no network, ever. The microphone is for Voice Command, which turns a spoken sentence into
+  a new box on the phone itself; Android asks the user only when Voice Command is switched on
+  in Settings, and the sound never leaves the device. The uses-feature line beside it marks the
+  microphone optional, because declaring the permission alone would make the Play Store hide
+  the app from devices without one.
 
   ⚠ Substrate rewrites this file IN PLACE to sync versionCode, versionName and the
   label from its release configuration, so do not be surprised to see it modified in
@@ -41,10 +45,21 @@
   stop a device-to-device transfer, which follows the same default folders.
 
   Check after every build with `aapt dump permissions`.
+
+  The uses-sdk line (since 2026-11-22) is for the Google Play build only, which carries Google's
+  Play Age Signals library (see PlayAgeSignal): that library's manifest says Android 7.0 and one
+  of its parts says 6.0, and InvMgr runs on 5.0, so the build would refuse to merge them without
+  it. PlayAgeSignal calls the library only on Android 7.0 or later. The build for GitHub Releases
+  has neither library, and the line changes nothing there. It adds no permission: none of
+  Google's parts asks for one (checked in their manifests 2026-11-22).
 -->
 <manifest xmlns:android='http://schemas.android.com/apk/res/android'
-          android:versionCode='3' android:versionName='1.0.2'>
+          xmlns:tools='http://schemas.android.com/tools'
+          android:versionCode='6' android:versionName='1.1.0'>
+    <uses-sdk tools:overrideLibrary="com.google.android.play.agesignals, com.google.android.gms.common"/>
     <supports-screens android:xlargeScreens="true"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <application android:label='InvMgr' android:icon="@mipmap/ic_launcher"
                  android:allowBackup="false">
         <activity android:name='com.modcritic.invmgr.android.InvMgrActivity'

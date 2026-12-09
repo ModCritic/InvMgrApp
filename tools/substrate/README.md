@@ -8,8 +8,18 @@ no classpath exception, and InvMgr is 0BSD, so InvMgr brings its own host layer 
 (`native/` and `src/android/`).
 
 `0001-leave-gluon-android-host-code-out.patch` is the change to Substrate that makes that possible:
-three small edits to Gluon Substrate's `0.0.69` release, described in the patch itself. It turns
-version `0.0.69` into `0.0.69-invmgr3`, which is the version `pom.xml` asks for.
+three small edits to Gluon Substrate's `0.0.69` release, described in the patch itself.
+
+`0002-copy-the-applications-own-native-libraries.patch` copies every `.so` file in the
+application's `src/android/jniLibs/arm64-v8a` into the APK beside `libsubstrate.so`, the way
+`src/android/res` and `src/android/java` are copied. InvMgr's speech recognizer for Voice Command
+ships that way.
+
+`0003-copy-the-applications-own-assets-uncompressed.patch` copies the application's
+`src/android/assets` into the APK, and has the generated build store `.ort`, `.bin` and `.json`
+assets uncompressed, so the application can read them in place. Voice Command's speech model ships
+that way. It also turns version `0.0.69` into `0.0.69-invmgr5`, which is the version `pom.xml` asks
+for. The three patches apply in order.
 
 ## License
 

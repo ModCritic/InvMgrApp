@@ -10,9 +10,11 @@ import io, json, math, os, shlex, time
 import libvirt, libvirt_qemu
 from PIL import Image
 
+import vmdaemon
 import vmguest
 
 VM = os.environ["VM"]
+vmdaemon.ensure()
 _conn = libvirt.open("qemu:///session")
 _dom = _conn.lookupByName(VM)
 WIDTH, HEIGHT = 2560, 1440
@@ -175,9 +177,12 @@ def start(launch, log_path):
     since = vmguest.run("date +%s.%N")[1].strip()
     if launch[0].startswith("menu:"):
         # GNOME Shell notices a newly installed menu entry some seconds late: on Ubuntu 26.04 a
-        # search made straight after apt finished found nothing, so Return searched the web.
+        # search made straight after apt finished found nothing, so Return searched the web. The
+        # entry's age is read from its change time, which is when it was written here: pacman keeps
+        # the date stored in the package as the modification time, which can be hours earlier,
+        # and the wait then ended at once and the search found nothing (Arch, 2026-12-09).
         vmguest.run(f"f=$(ls {MENU_ENTRIES} 2>/dev/null | head -1); [ -n \"$f\" ] || exit 1; "
-                    "while [ $(( $(date +%s) - $(stat -c %Y \"$f\") )) -lt 20 ]; do sleep 1; done")
+                    "while [ $(( $(date +%s) - $(stat -c %Z \"$f\") )) -lt 20 ]; do sleep 1; done")
         key("Super_L", 1.2)
         type_text(launch[0][len("menu:"):], 0.08)
         pause(1.5)

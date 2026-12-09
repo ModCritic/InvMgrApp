@@ -6,8 +6,10 @@ note	This is a written offer, good for at least three years after {version} was 
 credit	This software is based in part on the work of the FreeType Team.
 credit	Portions of this software are copyright © 2025 The FreeType Project (https://freetype.org). All rights reserved.
 credit	This software is based in part on the work of the Independent JPEG Group.
+credit	Voice Command's speech libraries contain Eigen and part of ONNX Runtime's thread pool, under the Mozilla Public License 2.0. Their source code is at https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33 and https://github.com/microsoft/onnxruntime/tree/v1.23.2 .
+credit	Some of ONNX Runtime's math routines also carry these notices, under its MIT License: Copyright 2023 Amazon.com, Inc. or its affiliates; Copyright 2025 Arm Limited and/or its affiliates; Copyright (c) Intel Corporation; and Copyright (c) 2019, 2022, Oracle and/or its affiliates.
 text	GPL 2 + Classpath	/com/modcritic/invmgr/ui/licenses/texts/gpl-2.0-classpath.txt	Used by OpenJFX, the toolkit that draws the whole interface; by the Java class library, in its Java and its C parts; and by the GraalVM runtime.
-text	Apache 2.0	/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt	Used by AndroidX, Kotlin, JSpecify and Guava's ListenableFuture; by part of the start-up code the Android NDK adds to the app; and by three parts of the Java class library: Xerces, Xalan and BCEL.
+text	Apache 2.0	/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt	Used by AndroidX, Kotlin, JSpecify and Guava's ListenableFuture; by part of the start-up code the Android NDK adds to the app; by three parts of the Java class library: Xerces, Xalan and BCEL; and by KleidiAI, Abseil, ONNX and FlatBuffers, and the parts of ONNX Runtime that come from TensorFlow and Caffe2, all inside Voice Command's speech libraries.
 text	Open Font License	/com/modcritic/invmgr/ui/fonts/OFL.txt	Used by Noto Sans Mono, the app's typeface, and Noto Sans Math, which draws two symbols.
 group	Java class library	GPL 2 + Classpath, like OpenJFX. It contains these, each under its own terms as well:
 item	Cryptix AES	/com/modcritic/invmgr/ui/licenses/texts/jdk/aes.txt
@@ -24,3 +26,7 @@ item	Kodak color imaging	/com/modcritic/invmgr/ui/licenses/texts/jdk/colorimagin
 text	UPL 1.0 (GraalVM)	/com/modcritic/invmgr/ui/licenses/texts/upl-1.0.txt	Used by the GraalVM SDK, part of the GraalVM runtime. Copyright (c) Oracle and/or its affiliates.
 text	MIT (Mesa)	/com/modcritic/invmgr/ui/licenses/texts/mit-mesa.txt	Used by OpenJFX's 3D drawing, which includes headers from the Mesa 3-D Graphics Library.
 text	BSD (Android NDK)	/com/modcritic/invmgr/ui/licenses/texts/bsd-android-ndk.txt	Used by the start-up code the Android NDK's compiler adds to every library, which is linked into the app.
+text	MIT (ONNX Runtime)	/com/modcritic/invmgr/ui/licenses/texts/mit-onnxruntime.txt	Used by ONNX Runtime, the engine Voice Command's speech recognizer runs its model on.
+text	ONNX Runtime's third-party notices	/com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt	Used by the code from others inside ONNX Runtime, each part listed here by ONNX Runtime itself with its license: among them Eigen, KleidiAI, Protocol Buffers, Abseil, ONNX, cpuinfo, GSL, date, SafeInt, Boost, Pillow, Caffe and Torch.
+text	MIT (Moonshine)	/com/modcritic/invmgr/ui/licenses/texts/mit-moonshine.txt	Used by Moonshine, Voice Command's speech recognizer, and by its English speech model.
+text	MIT (Silero VAD)	/com/modcritic/invmgr/ui/licenses/texts/mit-silero-vad.txt	Used by Silero's voice activity detector, a model Moonshine carries to tell speech from silence.

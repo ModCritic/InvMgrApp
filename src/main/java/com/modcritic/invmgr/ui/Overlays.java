@@ -16,8 +16,11 @@ import javafx.scene.layout.StackPane;
  * <p>The order, from the design system's z-index ladder:
  *
  * <pre>
- *   drag ghost      &gt;  tooltip  &gt;  dialogs  &gt;  the app
+ *   drag ghost  &gt;  tooltip  &gt;  text box pins  &gt;  dialogs  &gt;  the app
  * </pre>
+ *
+ * <p>The text box pins are the app's own addition, the caret and selection handles a finger
+ * drags ({@link TextHandles}). They sit over the dialogs because most text boxes are in one.
  *
  * <p>The ghost sitting above the tooltip is deliberate: you can be dragging a planned item
  * while a tooltip is still on screen, and the thing under your finger should be on top.
@@ -30,6 +33,12 @@ import javafx.scene.layout.StackPane;
  * can be shown while a dialog is up: the dialog's overlay takes every touch and the mouse.
  */
 public final class Overlays extends StackPane {
+
+    /**
+     * Where {@link TextHandles} puts the pins a finger drags in a text box. Above dialogs, so a
+     * dialog's edge or a box's own scroll pane never cuts a pin off, and below the tooltip.
+     */
+    private final Pane handleLayer = new Pane();
 
     /** Where {@link ItemTooltip} puts itself. Above dialogs, below the ghost. */
     private final Pane tooltipLayer = new Pane();
@@ -48,21 +57,26 @@ public final class Overlays extends StackPane {
         tooltipLayer.setPickOnBounds(false);
         ghostLayer.setMouseTransparent(true);
         ghostLayer.setPickOnBounds(false);
+        // The pins take presses, so this layer is not mouse-transparent; only its empty space
+        // lets presses through.
+        handleLayer.setPickOnBounds(false);
 
-        getChildren().addAll(content, tooltipLayer, ghostLayer);
+        getChildren().addAll(content, handleLayer, tooltipLayer, ghostLayer);
     }
 
     /**
-     * Puts a dialog's overlay on screen, above the app but below the tooltip.
+     * Puts a dialog's overlay on screen, above the app but below the text box pins and the
+     * tooltip.
      *
      * <p>Inserting rather than appending is the whole point: appending would put the dialog on
-     * top of the tooltip layer, and a tooltip would then be invisible behind a dialog.
+     * top of the tooltip layer, and a tooltip would then be invisible behind a dialog, and so
+     * would the pins of the dialog's own text boxes.
      */
     public void showDialog(Node overlay) {
         if (getChildren().contains(overlay)) {
             return;
         }
-        getChildren().add(getChildren().indexOf(tooltipLayer), overlay);
+        getChildren().add(getChildren().indexOf(handleLayer), overlay);
         onDialogShown.run();
     }
 
@@ -73,6 +87,11 @@ public final class Overlays extends StackPane {
 
     public void hideDialog(Node overlay) {
         getChildren().remove(overlay);
+    }
+
+    /** Where the text box pins go; see {@link TextHandles}. */
+    Pane handleLayer() {
+        return handleLayer;
     }
 
     public Pane tooltipLayer() {

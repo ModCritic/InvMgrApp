@@ -1,0 +1,13 @@
+[Unit]
+Description=Keeps this test VM off every local network (netwatch.nft)
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/netwatch.nft
+
+[Install]
+WantedBy=sysinit.target

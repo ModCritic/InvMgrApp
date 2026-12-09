@@ -1,0 +1,29 @@
+#!/usr/sbin/nft -f
+# For netwatch.py's network test: keeps the VM off every local network while it can reach the
+# internet through QEMU's user-mode network, and counts every packet the tested program's user
+# (uid 1500, netprobe) sends, including any this table then drops.
+#
+# QEMU's user-mode network puts the VM on 10.0.2.0/24, with QEMU's DNS relay at 10.0.2.3 and the
+# host itself at 10.0.2.2. Only the DNS relay and the address handout (DHCP) are let through
+# among private addresses; the host and every private, shared, link-local and multicast range are
+# dropped and logged, and so is all IPv6.
+
+table inet netwatch
+delete table inet netwatch
+
+table inet netwatch {
+    counter probe_packets {
+    }
+
+    chain output {
+        type filter hook output priority filter - 10; policy accept;
+        meta skuid 1500 counter name "probe_packets"
+        meta skuid 1500 log prefix "netwatch probe " level info
+        oifname "lo" accept
+        ip daddr 10.0.2.3 meta l4proto { tcp, udp } th dport 53 accept
+        udp sport 68 udp dport 67 accept
+        ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+                   192.168.0.0/16, 224.0.0.0/4, 255.255.255.255 } counter log prefix "netwatch lan " level info drop
+        meta nfproto ipv6 counter log prefix "netwatch ipv6 " level info drop
+    }
+}

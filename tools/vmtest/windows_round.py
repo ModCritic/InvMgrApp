@@ -26,6 +26,7 @@ os.environ["VM"] = "tiny10"
 HERE = Path(__file__).resolve().parent
 
 import drive_win
+import vmdaemon
 import winguest
 from winguest import quote
 
@@ -47,6 +48,7 @@ SETUP_WINDOWS = ("[Win]::List() | ? { (Get-Process -Id $_.Pid -ErrorAction Silen
 
 
 def virsh(*args):
+    vmdaemon.ensure()
     return subprocess.run(["virsh", "-c", "qemu:///session", *args],
                           check=True, capture_output=True, text=True).stdout.strip()
 

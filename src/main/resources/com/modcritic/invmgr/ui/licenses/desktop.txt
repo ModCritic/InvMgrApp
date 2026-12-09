@@ -6,6 +6,19 @@ note	This is a written offer, good for at least three years after {version} was 
 credit	This software is based in part on the work of the FreeType Team.
 credit	Portions of this software are copyright © 2025 The FreeType Project (https://freetype.org). All rights reserved.
 credit	This software is based in part on the work of the Independent JPEG Group.
+credit	Voice Command's speech libraries contain Eigen and part of ONNX Runtime's thread pool, under the Mozilla Public License 2.0. Their source code is at https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33 and https://github.com/microsoft/onnxruntime/tree/v1.23.2 .
+credit	Some of ONNX Runtime's math routines also carry these notices, under its MIT License: Copyright (c) Intel Corporation; and Copyright (c) 2019, 2022, Oracle and/or its affiliates.
 text	GPL 2 + Classpath	/com/modcritic/invmgr/ui/licenses/texts/gpl-2.0-classpath.txt	Used by OpenJFX, the toolkit that draws the whole interface.
 text	Open Font License	/com/modcritic/invmgr/ui/fonts/OFL.txt	Used by Noto Sans Mono, the app's typeface, and Noto Sans Math, which draws two symbols.
 text	MIT (Mesa)	/com/modcritic/invmgr/ui/licenses/texts/mit-mesa.txt	Used by OpenJFX's 3D drawing, which includes headers from the Mesa 3-D Graphics Library.
+text	Apache 2.0	/com/modcritic/invmgr/ui/licenses/texts/apache-2.0.txt	Used by Abseil, ONNX and FlatBuffers, and by the parts of ONNX Runtime that come from TensorFlow and Caffe2, all inside Voice Command's speech libraries.
+text	MIT (ONNX Runtime)	/com/modcritic/invmgr/ui/licenses/texts/mit-onnxruntime.txt	Used by ONNX Runtime, the engine Voice Command's speech recognizer runs its model on.
+text	ONNX Runtime's third-party notices	/com/modcritic/invmgr/ui/licenses/texts/onnxruntime-third-party-notices.txt	Used by the code from others inside ONNX Runtime, each part listed here by ONNX Runtime itself with its license: among them Eigen, Protocol Buffers, Abseil, ONNX, cpuinfo, GSL, date, SafeInt, Boost, Pillow, Caffe and Torch.
+text	MIT (Moonshine)	/com/modcritic/invmgr/ui/licenses/texts/mit-moonshine.txt	Used by Moonshine, Voice Command's speech recognizer, and by its English speech model.
+text	MIT (Silero VAD)	/com/modcritic/invmgr/ui/licenses/texts/mit-silero-vad.txt	Used by Silero's voice activity detector, a model Moonshine carries to tell speech from silence.
+text	MIT (Zig)	/com/modcritic/invmgr/ui/licenses/texts/mit-zig.txt	Used by the runtime support code the Zig compiler adds to Voice Command's speech libraries.
+text	MIT (musl)	/com/modcritic/invmgr/ui/licenses/texts/mit-musl.txt	Used by math routines in that runtime support code, which Zig took from musl.
+text	Sun Microsystems (fdlibm)	/com/modcritic/invmgr/ui/licenses/texts/sun-fdlibm.txt	Used by the sine, cosine and reduction routines in those math routines, which come from Sun's fdlibm.
+text	ZPL 2.1 (MinGW-w64)	/com/modcritic/invmgr/ui/licenses/texts/zpl-mingw-w64.txt	Used by the start-up and runtime code MinGW-w64 adds to Voice Command's Windows libraries.
+text	Lucent (gdtoa)	/com/modcritic/invmgr/ui/licenses/texts/lucent-gdtoa.txt	Used by number reading code the MinGW-w64 runtime adds to Voice Command's Windows libraries.
+text	MIT and BSD (winpthreads)	/com/modcritic/invmgr/ui/licenses/texts/winpthreads.txt	Used by the threads support the MinGW-w64 runtime adds to ONNX Runtime on Windows.
